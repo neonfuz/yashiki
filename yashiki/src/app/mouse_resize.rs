@@ -12,7 +12,7 @@
 
 use std::cell::RefCell;
 use std::ffi::c_void;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use core_foundation::base::TCFType;
 use core_foundation::date::CFAbsoluteTimeGetCurrent;
@@ -24,11 +24,19 @@ use yashiki_ipc::MouseResizeMode;
 
 use super::retile::{do_retile, do_retile_except};
 use super::RunLoopContext;
-use crate::core::mouse_resize::{apply_gap_adjustments, is_resize, EdgeAdjustment, ResizeSession};
+use crate::core::mouse_resize::{
+    apply_gap_adjustments, cursor_grabs_moved_edge, is_resize, EdgeAdjustment, ResizeSession,
+};
 use crate::core::{Rect, State, WindowId};
 use crate::event::DraggedFrame;
 use crate::layout::LayoutEngineManager;
-use crate::macos::{get_on_screen_windows, is_left_mouse_button_down, DisplayId};
+use crate::macos::{
+    current_cursor_position, get_on_screen_windows, is_left_mouse_button_down, DisplayId,
+};
+
+/// Minimum time the dragged window must stop changing (with the button up)
+/// before a drag ends.
+const MIN_SETTLE_MS: u64 = 150;
 
 #[derive(Default)]
 pub(super) struct MouseResizeController {
@@ -113,6 +121,23 @@ fn try_start_session(state: &State, pid: i32, drag: DraggedFrame) -> Option<Resi
     if !is_resize(&window.frame, &drag.frame) {
         return None;
     }
+    // The button being down isn't enough: apps also resize themselves (e.g. a
+    // browser adjusting its height) while the user clicks somewhere else. Only
+    // count it when the cursor is on an edge that actually moved.
+    let Some(cursor) = current_cursor_position() else {
+        tracing::debug!("Mouse resize: cursor position unavailable, ignoring resize");
+        return None;
+    };
+    if !cursor_grabs_moved_edge(&window.frame, &drag.frame, cursor) {
+        tracing::debug!(
+            "Mouse resize: window {} resized ({:?} -> {:?}) but cursor at {:?} is not on a moved edge; ignoring",
+            window.id,
+            window.frame,
+            drag.frame,
+            cursor
+        );
+        return None;
+    }
     let display = state.displays.get(&display_id)?;
     Some(ResizeSession {
         window_id: window.id,
@@ -124,6 +149,7 @@ fn try_start_session(state: &State, pid: i32, drag: DraggedFrame) -> Option<Resi
         latest: drag.frame,
         dirty: true,
         started_at: Instant::now(),
+        last_change: Instant::now(),
     })
 }
 
@@ -159,8 +185,14 @@ extern "C" fn timer_callback(_timer: CFRunLoopTimerRef, info: *mut c_void) {
 
 /// Periodic work while a drag is active.
 fn tick(ctx: &RunLoopContext) {
-    let enabled = ctx.state.borrow().config.mouse_resize_mode == MouseResizeMode::Enabled;
-    if !enabled || !is_left_mouse_button_down() {
+    let (enabled, interval_ms) = {
+        let config = &ctx.state.borrow().config;
+        (
+            config.mouse_resize_mode == MouseResizeMode::Enabled,
+            config.mouse_resize_interval_ms,
+        )
+    };
+    if !enabled {
         finish(ctx);
         return;
     }
@@ -170,6 +202,16 @@ fn tick(ctx: &RunLoopContext) {
         let Some(session) = controller.session.as_mut() else {
             return;
         };
+        // The drag is over once the button is up *and* the window has stopped
+        // changing. Some apps (seen with Firefox-based browsers) report the button
+        // as released while the user is still resizing, so a released button alone
+        // would end the drag early and snap the window back mid-gesture.
+        let settle = Duration::from_millis((interval_ms * 2).max(MIN_SETTLE_MS));
+        if !is_left_mouse_button_down() && session.last_change.elapsed() >= settle {
+            drop(controller);
+            finish(ctx);
+            return;
+        }
         if !session.dirty {
             return;
         }

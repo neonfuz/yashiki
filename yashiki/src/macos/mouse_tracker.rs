@@ -21,6 +21,17 @@ extern "C" {
 const K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION: i32 = 0;
 const K_CG_MOUSE_BUTTON_LEFT: u32 = 0;
 
+/// Current cursor position in global display coordinates (top-left origin, same
+/// space as AX window frames).
+pub fn current_cursor_position() -> Option<(f64, f64)> {
+    use core_graphics::event::CGEvent;
+    use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+    let source = CGEventSource::new(CGEventSourceStateID::CombinedSessionState).ok()?;
+    let event = CGEvent::new(source).ok()?;
+    let p = event.location();
+    Some((p.x, p.y))
+}
+
 /// Whether the left mouse button is currently held, without needing an event tap.
 pub fn is_left_mouse_button_down() -> bool {
     unsafe {

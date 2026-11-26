@@ -41,22 +41,37 @@ pub fn set_active_drag_window(window_id: Option<u32>) {
 }
 
 /// Read the window ID and frame of `element` if the user is currently dragging.
+///
+/// Outside a drag this requires the left button to be down. Once a drag is active,
+/// frames for the dragged window are captured regardless of the button state: some
+/// apps report the button as released while the user is still resizing, and the
+/// controller decides when the drag is over.
 fn capture_drag_frame(element: AXUIElementRef) -> Option<DraggedFrame> {
-    if !CAPTURE_DRAG_FRAMES.load(Ordering::Relaxed) || !is_left_mouse_button_down() {
+    if !CAPTURE_DRAG_FRAMES.load(Ordering::Relaxed) || element.is_null() {
         return None;
     }
-    if element.is_null() {
+    let active = ACTIVE_DRAG_WINDOW.load(Ordering::Relaxed);
+    if active == 0 && !is_left_mouse_button_down() {
         return None;
     }
     let element = unsafe { AXUIElement::wrap_under_get_rule(element) };
     element.set_messaging_timeout(DRAG_FRAME_AX_TIMEOUT_SECS);
     let window_id = element.window_id()?;
-    let active = ACTIVE_DRAG_WINDOW.load(Ordering::Relaxed);
     if active != 0 && active != window_id {
         return None;
     }
-    let pos = element.position().ok()?;
-    let size = element.size().ok()?;
+    let (pos, size) = match (element.position(), element.size()) {
+        (Ok(pos), Ok(size)) => (pos, size),
+        (pos, size) => {
+            tracing::debug!(
+                "Mouse resize: could not read frame of window {} (position: {:?}, size: {:?})",
+                window_id,
+                pos.err(),
+                size.err()
+            );
+            return None;
+        }
+    };
     Some(DraggedFrame {
         window_id,
         frame: Rect {

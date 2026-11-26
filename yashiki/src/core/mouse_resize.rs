@@ -26,6 +26,12 @@ const MOVE_THRESHOLD: i32 = 2;
 /// An edge within this distance of the outer-gap boundary counts as touching it.
 const BOUNDARY_TOLERANCE: i32 = 2;
 
+/// How close the cursor must be to a moved edge for a resize to count as the
+/// user grabbing that edge. Generous enough for apps that resize in steps
+/// (terminals snap to character cells), tight enough to reject an app resizing
+/// itself while the user happens to hold the button elsewhere.
+const GRAB_TOLERANCE: f64 = 48.0;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Edge {
     Left,
@@ -74,6 +80,8 @@ pub struct ResizeSession {
     /// `latest` changed since the last time adjustments were applied.
     pub dirty: bool,
     pub started_at: Instant,
+    /// When `latest` last changed. A drag only ends once the window has settled.
+    pub last_change: Instant,
 }
 
 impl ResizeSession {
@@ -85,6 +93,7 @@ impl ResizeSession {
         }
         self.latest = frame;
         self.dirty = true;
+        self.last_change = Instant::now();
         true
     }
 
@@ -103,6 +112,24 @@ impl ResizeSession {
 pub fn is_resize(baseline: &Rect, current: &Rect) -> bool {
     (current.width as i32 - baseline.width as i32).abs() >= MOVE_THRESHOLD
         || (current.height as i32 - baseline.height as i32).abs() >= MOVE_THRESHOLD
+}
+
+/// True if `cursor` is on (within [`GRAB_TOLERANCE`] of) an edge of `current`
+/// that moved relative to `baseline`, i.e. the user is plausibly dragging it.
+pub fn cursor_grabs_moved_edge(baseline: &Rect, current: &Rect, cursor: (f64, f64)) -> bool {
+    let b = edges(baseline);
+    let c = edges(current);
+    let (x, y) = cursor;
+    let t = GRAB_TOLERANCE;
+    let moved = |a: i32, b: i32| (a - b).abs() >= MOVE_THRESHOLD;
+    let within_x = x >= c.left as f64 - t && x <= c.right as f64 + t;
+    let within_y = y >= c.top as f64 - t && y <= c.bottom as f64 + t;
+    let near = |pos: f64, edge: i32| (pos - edge as f64).abs() <= t;
+
+    (moved(c.left, b.left) && within_y && near(x, c.left))
+        || (moved(c.right, b.right) && within_y && near(x, c.right))
+        || (moved(c.top, b.top) && within_x && near(y, c.top))
+        || (moved(c.bottom, b.bottom) && within_x && near(y, c.bottom))
 }
 
 struct Edges {
@@ -433,6 +460,36 @@ mod tests {
     }
 
     #[test]
+    fn cursor_on_dragged_edge_counts() {
+        let b = main_window();
+        let c = rect(b.x, b.y, b.width + 100, b.height);
+        // Right edge is now at x=595; cursor a few points past it, mid-height.
+        assert!(cursor_grabs_moved_edge(&b, &c, (600.0, 400.0)));
+        // Terminal-style lag: cursor ahead of the edge by a character cell or two.
+        assert!(cursor_grabs_moved_edge(&b, &c, (630.0, 400.0)));
+    }
+
+    #[test]
+    fn cursor_elsewhere_rejects_self_resize() {
+        let b = main_window();
+        // App grows its own height while the user clicks in the middle of it.
+        let c = rect(b.x, b.y, b.width, b.height + 70);
+        assert!(!cursor_grabs_moved_edge(&b, &c, (250.0, 300.0)));
+        // Cursor on an edge that did not move (the right edge) doesn't count either.
+        assert!(!cursor_grabs_moved_edge(&b, &c, (495.0, 300.0)));
+        // But on the bottom edge it does.
+        assert!(cursor_grabs_moved_edge(&b, &c, (250.0, 862.0)));
+    }
+
+    #[test]
+    fn cursor_beyond_edge_span_rejected() {
+        let b = main_window();
+        let c = rect(b.x, b.y, b.width + 100, b.height);
+        // Right on the edge's x but far below the window.
+        assert!(!cursor_grabs_moved_edge(&b, &c, (595.0, 1500.0)));
+    }
+
+    #[test]
     fn small_jitter_ignored() {
         let b = main_window();
         let c = rect(b.x, b.y, b.width + 1, b.height);
@@ -499,6 +556,7 @@ mod tests {
             latest: b,
             dirty: false,
             started_at: Instant::now(),
+            last_change: Instant::now(),
         };
         assert!(!s.update(b));
         assert!(!s.dirty);
