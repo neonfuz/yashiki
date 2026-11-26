@@ -12,6 +12,7 @@ macOS tiling window manager written in Rust.
 - **Window rules** - Automatically configure windows by app name, bundle identifier, or title
 - **Cursor warp** - Mouse follows focus (configurable: disabled, on-output-change, on-focus-change)
 - **Auto-raise** - Focus follows mouse with optional delay (focus window when cursor enters)
+- **Mouse resize** - Drag tiled window edges to adjust the main/stack split and outer gaps
 - **Keybinding modes** - Named modes (river-style) for context-dependent hotkeys (e.g., resize mode, passthrough mode)
 - **State streaming** - Real-time events for status bars and external tools
 - **No SIP disable required** - Uses the public Accessibility API, plus a few optional read-only private CGS calls to detect native fullscreen Spaces
@@ -281,6 +282,26 @@ yashiki set-auto-raise disabled           # Don't auto-focus (default)
 yashiki set-auto-raise enabled            # Focus window immediately when cursor enters
 yashiki set-auto-raise enabled --delay 100  # Wait 100ms before focusing (useful when moving across windows)
 yashiki get-auto-raise                    # Get current mode and delay
+```
+
+### Mouse Resize
+
+Drag the edge of a tiled window to change the layout instead of having it snap back.
+
+- **Edges facing another window** are sent to the layout engine. With tatami, dragging the edge
+  between the main and stack areas changes the main ratio. Edges the layout can't adjust (such as
+  the edge between two stacked windows) snap back when you let go.
+- **Edges touching the outer gap** change that side of the outer gap. The outer gap is global, so
+  this affects every display.
+
+Other windows retile live while you drag, at most once per interval; the dragged window snaps into
+place on release. Changes last until yashiki restarts; your init script still sets the startup values.
+
+```sh
+yashiki set-mouse-resize disabled               # Leave tiled window resizes alone (default)
+yashiki set-mouse-resize enabled                # Live retile at most every 80ms while dragging
+yashiki set-mouse-resize enabled --interval 50  # Retile more often (smoother, more CPU)
+yashiki get-mouse-resize                        # Get current mode and interval
 ```
 
 ### Menu Bar Tag Indicator
