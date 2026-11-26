@@ -162,6 +162,29 @@ pub fn get_on_screen_windows() -> Vec<WindowInfo> {
     windows
 }
 
+/// Frames of on-screen normal-layer windows, keyed by window ID. CoreGraphics only
+/// (no AppKit / per-app lookups), so it is cheap and safe off the main thread.
+pub fn on_screen_window_frames() -> HashMap<u32, Bounds> {
+    let options = kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements;
+    let window_list: CFArray = unsafe {
+        CFArray::wrap_under_create_rule(CGWindowListCopyWindowInfo(options, kCGNullWindowID))
+    };
+    let mut frames = HashMap::new();
+    for i in 0..window_list.len() {
+        let dict_ptr = unsafe { *window_list.get_unchecked(i) };
+        let dict: CFDictionary = unsafe { CFDictionary::wrap_under_get_rule(dict_ptr as *const _) };
+        let (Some(id), Some(0), Some(bounds)) = (
+            get_number(&dict, "kCGWindowNumber").and_then(|n| n.to_i32()),
+            get_number(&dict, "kCGWindowLayer").and_then(|n| n.to_i32()),
+            parse_bounds(&dict, "kCGWindowBounds"),
+        ) else {
+            continue;
+        };
+        frames.insert(id as u32, bounds);
+    }
+    frames
+}
+
 fn parse_window_info(dict: &CFDictionary) -> Option<WindowInfo> {
     let pid = get_number(dict, "kCGWindowOwnerPID")?.to_i32()?;
     let window_id = get_number(dict, "kCGWindowNumber")?.to_i32()? as u32;

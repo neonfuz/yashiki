@@ -12,12 +12,14 @@
 //! where the press was and whether it is still held or was released only
 //! moments ago.
 
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::macos::{on_screen_window_frames, Bounds};
 use core_foundation::base::TCFType;
 use core_foundation::runloop::{kCFRunLoopCommonModes, CFRunLoop};
 use core_foundation_sys::mach_port::CFMachPortRef;
@@ -31,16 +33,25 @@ extern "C" {
 }
 
 /// One press of the left mouse button.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MouseGesture {
     /// Where the button went down, in global display coordinates (top-left origin).
     pub down_at: (f64, f64),
     pub down_time: Instant,
     /// When the button was released, or `None` while it is still held.
     pub up_time: Option<Instant>,
+    /// Actual on-screen window frames at the moment of the press. Lets mouse resize
+    /// compare a drag against where the window really was, which can differ from
+    /// its tile (fixed-size apps, apps that snap to character cells).
+    pub window_frames: Arc<HashMap<u32, Bounds>>,
 }
 
 impl MouseGesture {
+    /// Actual frame of `window_id` when the button went down, if it was on screen.
+    pub fn frame_at_press(&self, window_id: u32) -> Option<Bounds> {
+        self.window_frames.get(&window_id).copied()
+    }
+
     /// True while the button is held, or if it was released within `grace`.
     pub fn is_recent(&self, grace: Duration) -> bool {
         match self.up_time {
@@ -63,7 +74,7 @@ pub fn last_mouse_gesture() -> Option<MouseGesture> {
     if !RUNNING.load(Ordering::Acquire) {
         return None;
     }
-    *LAST_GESTURE.lock().unwrap()
+    LAST_GESTURE.lock().unwrap().clone()
 }
 
 /// Whether the watcher thread's tap is up. If not, callers fall back to polling.
@@ -100,10 +111,15 @@ fn run_watcher() {
             match event_type {
                 CGEventType::LeftMouseDown => {
                     let p = event.location();
+                    let down_time = Instant::now();
+                    // Snapshot before the press reaches the app (a session tap sees it
+                    // first), so frames are from before any move or resize begins.
+                    let window_frames = Arc::new(on_screen_window_frames());
                     *LAST_GESTURE.lock().unwrap() = Some(MouseGesture {
                         down_at: (p.x, p.y),
-                        down_time: Instant::now(),
+                        down_time,
                         up_time: None,
+                        window_frames,
                     });
                 }
                 CGEventType::LeftMouseUp => {

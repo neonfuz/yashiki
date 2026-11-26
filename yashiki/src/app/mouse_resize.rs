@@ -87,10 +87,11 @@ pub(super) fn on_drag_frame(ctx: &RunLoopContext, pid: i32, drag: DraggedFrame) 
         return;
     };
     tracing::info!(
-        "Mouse resize started: window {} on display {} ({:?} -> {:?})",
+        "Mouse resize started: window {} on display {} (tile {:?}, at press {:?} -> {:?})",
         session.window_id,
         session.display_id,
         session.baseline,
+        session.start,
         session.latest
     );
     let interval_ms = ctx.state.borrow().config.mouse_resize_interval_ms;
@@ -129,14 +130,27 @@ fn try_start_session(
     {
         return None;
     }
+    // Where the window really was when the button went down. The tile can differ
+    // from that (fixed-size apps, apps that snap to character cells), and comparing
+    // a title-bar drag against the tile would make it look like a resize.
+    let start = last_mouse_gesture()
+        .and_then(|g| g.frame_at_press(window.id))
+        .map(|b| Rect::from_bounds(&b))
+        .unwrap_or(window.frame);
     // A title-bar drag only moves the window; leave that alone.
-    if !is_resize(&window.frame, &drag.frame) {
+    if !is_resize(&start, &drag.frame) {
+        tracing::debug!(
+            "Mouse resize: window {} moved, not resized ({:?} -> {:?}); ignoring",
+            window.id,
+            start,
+            drag.frame
+        );
         return None;
     }
     // A held button isn't enough: apps also resize themselves (e.g. a browser
     // adjusting its height) while the user clicks somewhere else. Only count it
     // when the user pressed on an edge that actually moved.
-    if !user_grabbed_moved_edge(window.id, &window.frame, &drag.frame, last_used_press) {
+    if !user_grabbed_moved_edge(window.id, &start, &drag.frame, last_used_press) {
         return None;
     }
     let display = state.displays.get(&display_id)?;
@@ -144,6 +158,7 @@ fn try_start_session(
         window_id: window.id,
         display_id,
         baseline: window.frame,
+        start,
         gap_frame: GapFrame {
             origin: display.gap_origin(state.config.outer_gap_origin),
             usable: display.frame,
@@ -161,7 +176,7 @@ fn try_start_session(
 /// when the button watcher is running (timing-independent), otherwise the live cursor.
 fn user_grabbed_moved_edge(
     window_id: WindowId,
-    baseline: &Rect,
+    start: &Rect,
     current: &Rect,
     last_used_press: Option<Instant>,
 ) -> bool {
@@ -187,11 +202,11 @@ fn user_grabbed_moved_edge(
             );
             return false;
         }
-        let ok = press_on_moved_edge(baseline, current, gesture.down_at);
+        let ok = press_on_moved_edge(start, current, gesture.down_at);
         if !ok {
             tracing::debug!(
                 "Mouse resize: window {} resized ({:?} -> {:?}) but press at {:?} was not on a moved edge; ignoring",
-                window_id, baseline, current, gesture.down_at
+                window_id, start, current, gesture.down_at
             );
         }
         return ok;
@@ -200,11 +215,11 @@ fn user_grabbed_moved_edge(
         tracing::debug!("Mouse resize: cursor position unavailable, ignoring resize");
         return false;
     };
-    let ok = cursor_grabs_moved_edge(baseline, current, cursor);
+    let ok = cursor_grabs_moved_edge(start, current, cursor);
     if !ok {
         tracing::debug!(
             "Mouse resize: window {} resized ({:?} -> {:?}) but cursor at {:?} is not on a moved edge; ignoring",
-            window_id, baseline, current, cursor
+            window_id, start, current, cursor
         );
     }
     ok
