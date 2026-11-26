@@ -27,5 +27,5 @@ else
   sketchybar --set "$NAME" \
     background.drawing=off \
     icon.highlight=off \
-    icon.color=0xff555555
+    icon.color=0x80ffffff
 fi
