@@ -289,13 +289,21 @@ yashiki get-auto-raise                    # Get current mode and delay
 Drag the edge of a tiled window to change the layout instead of having it snap back.
 
 - **Edges facing another window** are sent to the layout engine. With tatami, dragging the edge
-  between the main and stack areas changes the main ratio. Edges the layout can't adjust (such as
-  the edge between two stacked windows) snap back when you let go.
-- **Edges touching the outer gap** change that side of the outer gap. The outer gap is global, so
-  this affects every display.
+  between the main and stack areas changes the main ratio (clamped to 0.1-0.9). Edges the layout
+  can't adjust (such as the edge between two stacked windows) snap back when you let go.
+- **Edges touching the outer gap** change that side of the outer gap. The window's opposite edge
+  stays where it is, so dragging the main window's outer edge doesn't move the main/stack divider.
+  The outer gap is global, so this affects every display.
+- **Corner drags** apply both edges.
 
 Other windows retile live while you drag, at most once per interval; the dragged window snaps into
 place on release. Changes last until yashiki restarts; your init script still sets the startup values.
+
+A resize only counts as a drag when you pressed on the edge that moved, so apps resizing themselves
+while you click elsewhere don't change the layout. Presses are recorded by a listen-only event tap
+on a background thread (no extra permission beyond Accessibility), which keeps quick drags working
+when the system is under heavy load. Enable debug logging (`yashiki set-log-level debug`) and look
+for `Mouse resize:` lines to see why a resize was or wasn't treated as a drag.
 
 ```sh
 yashiki set-mouse-resize disabled               # Leave tiled window resizes alone (default)
@@ -445,6 +453,7 @@ Classic tiling layout with main area and stack.
 | `dec-main-count` | Remove window from main area |
 | `zoom [window_id]` | Move window to main area |
 | `set-inner-gap <px>` | Gap between windows |
+| `drag-edge <window_id> <edge> <position>` | Move the main/stack divider (sent by yashiki during [mouse resize](#mouse-resize)) |
 
 ### byobu (accordion)
 

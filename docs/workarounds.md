@@ -12,6 +12,7 @@ This page documents known issues with specific applications and their workaround
 - [Ghostty](#ghostty)
 - [IINA](#iina)
 - [Generic Popup/Palette Windows](#generic-popuppalette-windows)
+- [Windows Animating Into Place](#windows-animating-into-place)
 - [FortiClient](#forticlient)
 - [Debugging Window Issues](#debugging-window-issues)
 
@@ -115,6 +116,21 @@ yashiki rule-add --fullscreen-button none float
 
 # Ignore windows without close button (likely popups/tooltips)
 yashiki rule-add --close-button none ignore
+```
+
+## Windows Animating Into Place
+
+Some apps visibly slide or grow into their tiled position instead of jumping there, e.g. a
+browser gliding in from the screen corner when you switch to its tag. This happens when the app has
+`AXEnhancedUserInterface` turned on (assistive tools and other window managers often leave it on):
+AppKit then animates every move made through the Accessibility API.
+
+Yashiki handles this automatically by turning the attribute off for the app while it moves the
+app's windows and restoring it right after. No rule is needed. To confirm it is kicking in, enable
+debug logging and look for `Temporarily disabled AXEnhancedUserInterface`:
+
+```sh
+yashiki set-log-level debug
 ```
 
 ## FortiClient
