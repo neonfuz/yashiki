@@ -14,6 +14,8 @@ use core_graphics::geometry::{CGPoint, CGSize};
 pub type AXError = i32;
 pub const AX_ERROR_SUCCESS: AXError = 0;
 pub const AX_ERROR_FAILURE: AXError = -25200;
+/// The element no longer exists (e.g. its window closed).
+pub const AX_ERROR_INVALID_UI_ELEMENT: AXError = -25202;
 
 #[repr(C)]
 pub struct __AXUIElement(c_void);

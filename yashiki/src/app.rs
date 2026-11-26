@@ -459,7 +459,7 @@ impl App {
         let state = RefCell::new(state);
 
         // Create window manipulator
-        let window_manipulator = MacOSWindowManipulator;
+        let window_manipulator = MacOSWindowManipulator::default();
 
         // Create event emitter
         let event_emitter = EventEmitter::new(state_event_tx);

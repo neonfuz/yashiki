@@ -20,7 +20,7 @@ use core_graphics::window::{
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSScreen;
 
-use super::get_bundle_id_for_pid;
+use super::running_app_bundle_ids;
 
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
@@ -147,12 +147,14 @@ pub fn get_on_screen_windows() -> Vec<WindowInfo> {
     };
 
     let mut windows = Vec::new();
+    // Looked up once: a per-window lookup scans every running app each time.
+    let bundle_ids = running_app_bundle_ids();
 
     for i in 0..window_list.len() {
         let dict_ptr = unsafe { *window_list.get_unchecked(i) };
         let dict: CFDictionary = unsafe { CFDictionary::wrap_under_get_rule(dict_ptr as *const _) };
 
-        let Some(info) = parse_window_info(&dict) else {
+        let Some(info) = parse_window_info(&dict, &bundle_ids) else {
             continue;
         };
 
@@ -185,14 +187,14 @@ pub fn on_screen_window_frames() -> HashMap<u32, Bounds> {
     frames
 }
 
-fn parse_window_info(dict: &CFDictionary) -> Option<WindowInfo> {
+fn parse_window_info(dict: &CFDictionary, bundle_ids: &HashMap<i32, String>) -> Option<WindowInfo> {
     let pid = get_number(dict, "kCGWindowOwnerPID")?.to_i32()?;
     let window_id = get_number(dict, "kCGWindowNumber")?.to_i32()? as u32;
     let layer = get_number(dict, "kCGWindowLayer")?.to_i32()?;
     let owner_name = get_string(dict, "kCGWindowOwnerName")?;
     let name = get_string(dict, "kCGWindowName");
     let bounds = parse_bounds(dict, "kCGWindowBounds")?;
-    let bundle_id = get_bundle_id_for_pid(pid);
+    let bundle_id = bundle_ids.get(&pid).cloned();
 
     Some(WindowInfo {
         pid,

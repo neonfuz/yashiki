@@ -1,6 +1,7 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
 
-use crate::core::{State, WindowId};
+use crate::core::{Rect, State, WindowId};
 use crate::layout::LayoutEngineManager;
 use crate::macos::DisplayId;
 use crate::platform::WindowManipulator;
@@ -14,8 +15,56 @@ pub fn do_retile<M: WindowManipulator>(
     let display_ids: Vec<_> = state.borrow().displays.keys().copied().collect();
 
     for display_id in display_ids {
-        retile_single_display(state, layout_engine_manager, manipulator, display_id, None);
+        retile_single_display(
+            state,
+            layout_engine_manager,
+            manipulator,
+            display_id,
+            RetileOptions::FULL,
+        );
     }
+}
+
+/// Which windows a retile touches.
+#[derive(Clone, Copy)]
+struct RetileOptions {
+    /// Leave this window where it is.
+    skip: Option<WindowId>,
+    /// Only move windows whose target frame differs from the last one applied.
+    only_changed: bool,
+}
+
+impl RetileOptions {
+    const FULL: Self = Self {
+        skip: None,
+        only_changed: false,
+    };
+}
+
+/// Live retile of one display during a mouse drag: skips the dragged window (moving
+/// it would fight the app's own resize/move loop) and only moves windows whose
+/// target frame changed, to keep each frame of the drag cheap. The full retile when
+/// the drag ends re-applies everything.
+pub fn do_live_drag_retile<M: WindowManipulator>(
+    state: &RefCell<State>,
+    layout_engine_manager: &RefCell<LayoutEngineManager>,
+    manipulator: &M,
+    display_id: DisplayId,
+    dragged: WindowId,
+) {
+    if !state.borrow().displays.contains_key(&display_id) {
+        return;
+    }
+    retile_single_display(
+        state,
+        layout_engine_manager,
+        manipulator,
+        display_id,
+        RetileOptions {
+            skip: Some(dragged),
+            only_changed: true,
+        },
+    );
 }
 
 /// Retile every display but leave `skip` where it is. Used for live retiles during
@@ -34,7 +83,10 @@ pub fn do_retile_except<M: WindowManipulator>(
             layout_engine_manager,
             manipulator,
             display_id,
-            Some(skip),
+            RetileOptions {
+                skip: Some(skip),
+                only_changed: false,
+            },
         );
     }
 }
@@ -48,7 +100,13 @@ pub fn do_retile_display<M: WindowManipulator>(
     if !state.borrow().displays.contains_key(&display_id) {
         return;
     }
-    retile_single_display(state, layout_engine_manager, manipulator, display_id, None);
+    retile_single_display(
+        state,
+        layout_engine_manager,
+        manipulator,
+        display_id,
+        RetileOptions::FULL,
+    );
 }
 
 fn retile_single_display<M: WindowManipulator>(
@@ -56,7 +114,7 @@ fn retile_single_display<M: WindowManipulator>(
     layout_engine_manager: &RefCell<LayoutEngineManager>,
     manipulator: &M,
     display_id: DisplayId,
-    skip: Option<WindowId>,
+    options: RetileOptions,
 ) {
     if state.borrow().is_on_fullscreen_space(display_id) {
         tracing::debug!(
@@ -161,31 +219,46 @@ fn retile_single_display<M: WindowManipulator>(
     let mut manager = layout_engine_manager.borrow_mut();
     match manager.request_layout(&layout_name, usable_width, usable_height, &window_ids) {
         Ok(geometries) => {
+            let absolute = |g: &yashiki_ipc::WindowGeometry| Rect {
+                x: display_frame.x + g.x,
+                y: display_frame.y + g.y,
+                width: g.width,
+                height: g.height,
+            };
             // Offset geometries from the tiling area to the display frame
-            let adjusted_geometries: Vec<_> = geometries
-                .into_iter()
-                .filter(|g| Some(g.id) != skip)
-                .map(|mut g| {
-                    g.x += offset.0;
-                    g.y += offset.1;
-                    g
-                })
-                .collect();
+            let (adjusted_geometries, pids) = {
+                let state = state.borrow();
+                let adjusted: Vec<_> = geometries
+                    .into_iter()
+                    .filter(|g| Some(g.id) != options.skip)
+                    .map(|mut g| {
+                        g.x += offset.0;
+                        g.y += offset.1;
+                        g
+                    })
+                    .filter(|g| {
+                        !options.only_changed
+                            || state.windows.get(&g.id).map(|w| w.frame) != Some(absolute(g))
+                    })
+                    .collect();
+                let pids: HashMap<u32, i32> = adjusted
+                    .iter()
+                    .filter_map(|g| state.windows.get(&g.id).map(|w| (g.id, w.pid)))
+                    .collect();
+                (adjusted, pids)
+            };
+            if adjusted_geometries.is_empty() {
+                return;
+            }
             // Apply layout using manipulator
-            manipulator.apply_layout(display_id, &display_frame, &adjusted_geometries);
+            manipulator.apply_layout(display_id, &display_frame, &adjusted_geometries, &pids);
 
             // Update State window frames to match applied layout
             {
                 let mut state = state.borrow_mut();
                 for geom in &adjusted_geometries {
                     if let Some(window) = state.windows.get_mut(&geom.id) {
-                        let frame = crate::core::Rect {
-                            x: display_frame.x + geom.x,
-                            y: display_frame.y + geom.y,
-                            width: geom.width,
-                            height: geom.height,
-                        };
-                        window.update_frame_if_visible(frame);
+                        window.update_frame_if_visible(absolute(geom));
                     }
                     state.record_frame_write(geom.id);
                 }
