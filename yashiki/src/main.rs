@@ -20,8 +20,9 @@ use app::LogLevelSetter;
 use ipc::IpcClient;
 use yashiki_ipc::{
     AutoRaiseMode, ButtonInfo, ButtonState, Command, CursorWarpMode, Direction, EventFilter,
-    GlobPattern, MenuBarMode, OutputDirection, OutputSpecifier, Response, RuleAction, RuleMatcher,
-    WindowLevel, WindowLevelName, WindowLevelOther, WindowRule, WindowStatus,
+    GlobPattern, MenuBarMode, MouseResizeMode, OutputDirection, OutputSpecifier, Response,
+    RuleAction, RuleMatcher, WindowLevel, WindowLevelName, WindowLevelOther, WindowRule,
+    WindowStatus, DEFAULT_MOUSE_RESIZE_INTERVAL_MS,
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -77,6 +78,8 @@ enum SubCommand {
     GetCursorWarp(GetCursorWarpCmd),
     SetAutoRaise(SetAutoRaiseCmd),
     GetAutoRaise(GetAutoRaiseCmd),
+    SetMouseResize(SetMouseResizeCmd),
+    GetMouseResize(GetMouseResizeCmd),
     SetMenuBarStatus(SetMenuBarStatusCmd),
     GetMenuBarStatus(GetMenuBarStatusCmd),
     SetOuterGap(SetOuterGapCmd),
@@ -508,6 +511,23 @@ struct SetAutoRaiseCmd {
 #[argh(subcommand, name = "get-auto-raise")]
 struct GetAutoRaiseCmd {}
 
+/// Set mouse resize mode (drag tiled window edges to adjust the layout)
+#[derive(FromArgs)]
+#[argh(subcommand, name = "set-mouse-resize")]
+struct SetMouseResizeCmd {
+    /// mode: disabled, enabled
+    #[argh(positional)]
+    mode: String,
+    /// minimum milliseconds between live retiles while dragging (default: 80)
+    #[argh(option)]
+    interval: Option<u64>,
+}
+
+/// Get current mouse resize mode
+#[derive(FromArgs)]
+#[argh(subcommand, name = "get-mouse-resize")]
+struct GetMouseResizeCmd {}
+
 /// Set menu bar tag indicator status
 #[derive(FromArgs)]
 #[argh(subcommand, name = "set-menu-bar-status")]
@@ -848,6 +868,13 @@ fn run_cli(subcmd: SubCommand) -> Result<()> {
                 println!("{}", mode_str);
             }
         }
+        Response::MouseResize { mode, interval_ms } => {
+            let mode_str = match mode {
+                MouseResizeMode::Disabled => "disabled",
+                MouseResizeMode::Enabled => "enabled",
+            };
+            println!("{} (interval: {}ms)", mode_str, interval_ms);
+        }
         Response::MenuBarStatus { mode } => {
             let mode_str = match mode {
                 MenuBarMode::Enabled => "enabled",
@@ -1075,6 +1102,12 @@ fn to_command(subcmd: SubCommand) -> Result<Command> {
             Ok(Command::SetAutoRaise { mode, delay_ms })
         }
         SubCommand::GetAutoRaise(_) => Ok(Command::GetAutoRaise),
+        SubCommand::SetMouseResize(cmd) => {
+            let mode = parse_mouse_resize_mode(&cmd.mode)?;
+            let interval_ms = cmd.interval.unwrap_or(DEFAULT_MOUSE_RESIZE_INTERVAL_MS);
+            Ok(Command::SetMouseResize { mode, interval_ms })
+        }
+        SubCommand::GetMouseResize(_) => Ok(Command::GetMouseResize),
         SubCommand::SetMenuBarStatus(cmd) => {
             let mode = parse_menu_bar_mode(&cmd.mode)?;
             Ok(Command::SetMenuBarStatus { mode })
@@ -1386,6 +1419,13 @@ fn parse_command(args: &[String]) -> Result<Command> {
             Ok(Command::SetAutoRaise { mode, delay_ms })
         }
         "get-auto-raise" => Ok(Command::GetAutoRaise),
+        "set-mouse-resize" => {
+            let cmd: SetMouseResizeCmd = from_argh(cmd_name, &cmd_args)?;
+            let mode = parse_mouse_resize_mode(&cmd.mode)?;
+            let interval_ms = cmd.interval.unwrap_or(DEFAULT_MOUSE_RESIZE_INTERVAL_MS);
+            Ok(Command::SetMouseResize { mode, interval_ms })
+        }
+        "get-mouse-resize" => Ok(Command::GetMouseResize),
         "set-menu-bar-status" => {
             let cmd: SetMenuBarStatusCmd = from_argh(cmd_name, &cmd_args)?;
             let mode = parse_menu_bar_mode(&cmd.mode)?;
@@ -1456,6 +1496,14 @@ fn parse_auto_raise_mode(s: &str) -> Result<AutoRaiseMode> {
         "disabled" => Ok(AutoRaiseMode::Disabled),
         "enabled" => Ok(AutoRaiseMode::Enabled),
         _ => bail!("Unknown auto-raise mode: {} (use disabled, enabled)", s),
+    }
+}
+
+fn parse_mouse_resize_mode(s: &str) -> Result<MouseResizeMode> {
+    match s.to_lowercase().as_str() {
+        "disabled" => Ok(MouseResizeMode::Disabled),
+        "enabled" => Ok(MouseResizeMode::Enabled),
+        _ => bail!("Unknown mouse resize mode: {} (use disabled, enabled)", s),
     }
 }
 

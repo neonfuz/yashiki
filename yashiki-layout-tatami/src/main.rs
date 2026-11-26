@@ -365,7 +365,10 @@ mod tests {
             ..Default::default()
         };
         layout(&mut state, 1010, &[1, 2, 3]);
-        assert!(matches!(drag(&mut state, 1, "right", 600.0), LayoutResult::Ok));
+        assert!(matches!(
+            drag(&mut state, 1, "right", 600.0),
+            LayoutResult::Ok
+        ));
         assert!((state.main_ratio - 0.6).abs() < 1e-9);
         let geoms = layout(&mut state, 1010, &[1, 2, 3]);
         assert_eq!(geoms[0].width, 600);
@@ -379,7 +382,10 @@ mod tests {
             ..Default::default()
         };
         layout(&mut state, 1010, &[1, 2]);
-        assert!(matches!(drag(&mut state, 2, "left", 310.0), LayoutResult::Ok));
+        assert!(matches!(
+            drag(&mut state, 2, "left", 310.0),
+            LayoutResult::Ok
+        ));
         assert!((state.main_ratio - 0.3).abs() < 1e-9);
     }
 
@@ -399,7 +405,10 @@ mod tests {
         layout(&mut state, 1000, &[1, 2, 3]);
         for (id, edge) in [(1, "left"), (2, "right"), (2, "bottom"), (3, "top")] {
             assert!(
-                matches!(drag(&mut state, id, edge, 100.0), LayoutResult::Error { .. }),
+                matches!(
+                    drag(&mut state, id, edge, 100.0),
+                    LayoutResult::Error { .. }
+                ),
                 "{} {} should be rejected",
                 id,
                 edge
@@ -423,7 +432,10 @@ mod tests {
         let mut state = LayoutState::default();
         handle_command(&mut state, "zoom", &["3".to_string()]);
         layout(&mut state, 1000, &[1, 2, 3]);
-        assert!(matches!(drag(&mut state, 3, "right", 700.0), LayoutResult::Ok));
+        assert!(matches!(
+            drag(&mut state, 3, "right", 700.0),
+            LayoutResult::Ok
+        ));
         assert!(matches!(
             drag(&mut state, 1, "right", 700.0),
             LayoutResult::Error { .. }

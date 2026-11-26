@@ -32,6 +32,14 @@ _yashiki_cursor_warp_modes() {
     _describe -t modes 'mode' modes
 }
 
+_yashiki_mouse_resize_modes() {
+    local modes=(
+        'disabled:Do not adjust the layout when tiled windows are resized'
+        'enabled:Drag tiled window edges to adjust main ratio and outer gap'
+    )
+    _describe -t modes 'mode' modes
+}
+
 _yashiki_auto_raise_modes() {
     local modes=(
         'disabled:Do not auto-focus windows on hover'
@@ -146,6 +154,8 @@ _yashiki_subcommands() {
         'get-cursor-warp:Get current cursor warp mode'
         'set-auto-raise:Set auto-raise mode (focus follows mouse)'
         'get-auto-raise:Get current auto-raise mode'
+        'set-mouse-resize:Set mouse resize mode (drag window edges to adjust layout)'
+        'get-mouse-resize:Get current mouse resize mode'
         'set-menu-bar-status:Set menu bar tag indicator status'
         'get-menu-bar-status:Get current menu bar tag indicator status'
         'set-outer-gap:Set outer gap'
@@ -208,7 +218,7 @@ _yashiki() {
     case $state in
         args)
             case $line[1] in
-                start|version|tag-view-last|window-toggle-fullscreen|window-toggle-float|window-close|list-outputs|get-state|focused-window|exec-path|list-rules|get-cursor-warp|get-auto-raise|get-menu-bar-status|get-outer-gap|get-mode|quit)
+                start|version|tag-view-last|window-toggle-fullscreen|window-toggle-float|window-close|list-outputs|get-state|focused-window|exec-path|list-rules|get-cursor-warp|get-auto-raise|get-mouse-resize|get-menu-bar-status|get-outer-gap|get-mode|quit)
                     # No arguments
                     ;;
                 declare-mode|enter-mode)
@@ -300,6 +310,11 @@ _yashiki() {
                     _arguments \
                         '--delay[Delay in milliseconds before raising]:delay (ms):' \
                         '1:mode:_yashiki_auto_raise_modes'
+                    ;;
+                set-mouse-resize)
+                    _arguments \
+                        '--interval[Minimum milliseconds between live retiles]:interval (ms):' \
+                        '1:mode:_yashiki_mouse_resize_modes'
                     ;;
                 set-menu-bar-status)
                     _arguments '1:mode:_yashiki_menu_bar_modes'

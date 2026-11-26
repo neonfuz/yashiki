@@ -606,6 +606,22 @@ pub fn process_command(
             delay_ms: state.config.auto_raise_delay_ms,
         }),
 
+        // Mouse resize
+        Command::SetMouseResize { mode, interval_ms } => {
+            tracing::info!(
+                "Set mouse resize mode: {:?}, interval: {}ms",
+                mode,
+                interval_ms
+            );
+            state.config.mouse_resize_mode = *mode;
+            state.config.mouse_resize_interval_ms = *interval_ms;
+            CommandResult::ok()
+        }
+        Command::GetMouseResize => CommandResult::with_response(Response::MouseResize {
+            mode: state.config.mouse_resize_mode,
+            interval_ms: state.config.mouse_resize_interval_ms,
+        }),
+
         // Menu bar tag indicator
         Command::SetMenuBarStatus { mode } => {
             tracing::info!("Set menu bar status: {:?}", mode);

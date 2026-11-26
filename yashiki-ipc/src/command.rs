@@ -25,6 +25,18 @@ pub enum AutoRaiseMode {
     Enabled,
 }
 
+/// Mouse resize mode - controls drag-to-resize of tiled windows
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MouseResizeMode {
+    #[default]
+    Disabled,
+    Enabled,
+}
+
+/// Default throttle interval for live retiling during a mouse resize.
+pub const DEFAULT_MOUSE_RESIZE_INTERVAL_MS: u64 = 80;
+
 /// Menu bar status - controls the native menu bar tag indicator
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -741,6 +753,13 @@ pub enum Command {
     },
     GetAutoRaise,
 
+    // Mouse resize (drag tiled window edges to adjust ratio / outer gap)
+    SetMouseResize {
+        mode: MouseResizeMode,
+        interval_ms: u64,
+    },
+    GetMouseResize,
+
     // Menu bar tag indicator
     SetMenuBarStatus {
         mode: MenuBarMode,
@@ -792,21 +811,57 @@ pub enum OutputSpecifier {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
     Ok,
-    Error { message: String },
-    Windows { windows: Vec<WindowInfo> },
-    Outputs { outputs: Vec<OutputInfo> },
-    State { state: StateInfo },
-    Bindings { bindings: Vec<BindingInfo> },
-    Rules { rules: Vec<RuleInfo> },
-    WindowId { id: Option<u32> },
-    Layout { layout: String },
-    ExecPath { path: String },
-    CursorWarp { mode: CursorWarpMode },
-    Mode { name: String },
-    AutoRaise { mode: AutoRaiseMode, delay_ms: u64 },
-    MenuBarStatus { mode: MenuBarMode },
-    OuterGap { outer_gap: OuterGap },
-    LogLevel { level: String, file_mode: bool },
+    Error {
+        message: String,
+    },
+    Windows {
+        windows: Vec<WindowInfo>,
+    },
+    Outputs {
+        outputs: Vec<OutputInfo>,
+    },
+    State {
+        state: StateInfo,
+    },
+    Bindings {
+        bindings: Vec<BindingInfo>,
+    },
+    Rules {
+        rules: Vec<RuleInfo>,
+    },
+    WindowId {
+        id: Option<u32>,
+    },
+    Layout {
+        layout: String,
+    },
+    ExecPath {
+        path: String,
+    },
+    CursorWarp {
+        mode: CursorWarpMode,
+    },
+    Mode {
+        name: String,
+    },
+    AutoRaise {
+        mode: AutoRaiseMode,
+        delay_ms: u64,
+    },
+    MouseResize {
+        mode: MouseResizeMode,
+        interval_ms: u64,
+    },
+    MenuBarStatus {
+        mode: MenuBarMode,
+    },
+    OuterGap {
+        outer_gap: OuterGap,
+    },
+    LogLevel {
+        level: String,
+        file_mode: bool,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1770,6 +1825,25 @@ mod tests {
             }
             _ => panic!("Wrong variant"),
         }
+    }
+
+    #[test]
+    fn test_command_set_mouse_resize_serialization() {
+        let cmd = Command::SetMouseResize {
+            mode: MouseResizeMode::Enabled,
+            interval_ms: 80,
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        assert!(json.contains("\"type\":\"set_mouse_resize\""));
+        assert!(json.contains("\"mode\":\"enabled\""));
+        let deserialized: Command = serde_json::from_str(&json).unwrap();
+        assert!(matches!(
+            deserialized,
+            Command::SetMouseResize {
+                mode: MouseResizeMode::Enabled,
+                interval_ms: 80
+            }
+        ));
     }
 
     #[test]
