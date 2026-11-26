@@ -66,6 +66,30 @@ pub enum EdgeAdjustment {
     Layout { edge: Edge, position: i32 },
 }
 
+/// The frames outer gaps are computed against on one display.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GapFrame {
+    /// Edges gaps are measured from (usable area or physical screen).
+    pub origin: Rect,
+    /// Area windows must stay inside (excludes what the OS reserves at the top).
+    pub usable: Rect,
+}
+
+impl GapFrame {
+    /// Gaps measured from the usable area itself.
+    #[cfg(test)]
+    pub fn flat(frame: Rect) -> Self {
+        Self {
+            origin: frame,
+            usable: frame,
+        }
+    }
+
+    fn area(&self, gap: &OuterGap) -> Rect {
+        super::tiling_area(&self.usable, &self.origin, gap)
+    }
+}
+
 /// An in-progress drag of one tiled window.
 #[derive(Debug, Clone)]
 pub struct ResizeSession {
@@ -73,8 +97,8 @@ pub struct ResizeSession {
     pub display_id: DisplayId,
     /// The window's frame (as laid out) when the drag started.
     pub baseline: Rect,
-    /// The display frame when the drag started.
-    pub display_frame: Rect,
+    /// The display's gap frames when the drag started.
+    pub gap_frame: GapFrame,
     /// The outer gap when the drag started. Gap edits are computed from this so
     /// live retiles (which change the current gap) don't feed back into the math.
     pub baseline_gap: OuterGap,
@@ -106,7 +130,7 @@ impl ResizeSession {
         compute_adjustments(
             &self.baseline,
             &self.latest,
-            &self.display_frame,
+            &self.gap_frame,
             &self.baseline_gap,
         )
     }
@@ -177,8 +201,8 @@ fn edges(r: &Rect) -> Edges {
 }
 
 /// Work out which edges moved between `baseline` and `current` and what each
-/// should change. `display_frame` and `gap` describe the layout area at the
-/// start of the drag.
+/// should change. `frame` and `gap` describe the layout area at the start of
+/// the drag; gap values are measured from `frame.origin`.
 ///
 /// Changing an outer gap resizes the whole layout area, which would make the
 /// layout engine shift interior edges (e.g. tatami keeps the main *ratio*, so a
@@ -188,15 +212,15 @@ fn edges(r: &Rect) -> Edges {
 pub fn compute_adjustments(
     baseline: &Rect,
     current: &Rect,
-    display_frame: &Rect,
+    frame: &GapFrame,
     gap: &OuterGap,
 ) -> Vec<EdgeAdjustment> {
     let b = edges(baseline);
     let c = edges(current);
-    let d = edges(display_frame);
+    let d = edges(&frame.origin);
 
     // Boundary of the area the layout engine tiled into at the start of the drag.
-    let area = area_edges(&d, gap);
+    let area = edges(&frame.area(gap));
 
     let near = |a: i32, b: i32| (a - b).abs() <= BOUNDARY_TOLERANCE;
     let moved = |a: i32, b: i32| (a - b).abs() >= MOVE_THRESHOLD;
@@ -241,7 +265,7 @@ pub fn compute_adjustments(
         .filter(|&&(_, base, cur, boundary, _)| boundary && moved(cur, base))
         .map(|&(edge, _, _, _, value)| EdgeAdjustment::OuterGap { edge, value })
         .collect();
-    let new_area = area_edges(&d, &apply_gap_adjustments(*gap, &out));
+    let new_area = edges(&frame.area(&apply_gap_adjustments(*gap, &out)));
     let to_layout = |edge: Edge, screen: i32| EdgeAdjustment::Layout {
         edge,
         position: match edge {
@@ -267,15 +291,6 @@ pub fn compute_adjustments(
     }
     out.extend(layout);
     out
-}
-
-fn area_edges(display: &Edges, gap: &OuterGap) -> Edges {
-    Edges {
-        left: display.left + gap.left as i32,
-        right: display.right - gap.right as i32,
-        top: display.top + gap.top as i32,
-        bottom: display.bottom - gap.bottom as i32,
-    }
 }
 
 fn opposite(edge: Edge) -> Edge {
@@ -348,7 +363,7 @@ mod tests {
         let b = main_window();
         let c = rect(b.x, b.y, b.width + 100, b.height);
         assert_eq!(
-            compute_adjustments(&b, &c, &DISPLAY, &gap()),
+            compute_adjustments(&b, &c, &GapFrame::flat(DISPLAY), &gap()),
             vec![EdgeAdjustment::Layout {
                 edge: Edge::Right,
                 // right edge 595 in screen coords, area starts at x=10
@@ -363,7 +378,7 @@ mod tests {
         // Drag left edge 30pt inward.
         let c = rect(b.x + 30, b.y, b.width - 30, b.height);
         assert_eq!(
-            compute_adjustments(&b, &c, &DISPLAY, &gap()),
+            compute_adjustments(&b, &c, &GapFrame::flat(DISPLAY), &gap()),
             vec![
                 EdgeAdjustment::OuterGap {
                     edge: Edge::Left,
@@ -385,7 +400,7 @@ mod tests {
         // Pull right edge in by 20 and bottom edge in by 15.
         let c = rect(10, 10, 960, 765);
         assert_eq!(
-            compute_adjustments(&b, &c, &DISPLAY, &gap()),
+            compute_adjustments(&b, &c, &GapFrame::flat(DISPLAY), &gap()),
             vec![
                 EdgeAdjustment::OuterGap {
                     edge: Edge::Right,
@@ -405,7 +420,7 @@ mod tests {
         // Drag the left edge past the display edge.
         let c = rect(-20, b.y, b.width + 30, b.height);
         assert_eq!(
-            compute_adjustments(&b, &c, &DISPLAY, &gap()),
+            compute_adjustments(&b, &c, &GapFrame::flat(DISPLAY), &gap()),
             vec![
                 EdgeAdjustment::OuterGap {
                     edge: Edge::Left,
@@ -425,7 +440,7 @@ mod tests {
         let b = rect(505, 10, 485, 385);
         let c = rect(505, 10, 485, 420);
         assert_eq!(
-            compute_adjustments(&b, &c, &DISPLAY, &gap()),
+            compute_adjustments(&b, &c, &GapFrame::flat(DISPLAY), &gap()),
             vec![EdgeAdjustment::Layout {
                 edge: Edge::Bottom,
                 position: 420,
@@ -439,7 +454,7 @@ mod tests {
         // Bottom-right corner: right is interior, bottom is boundary.
         let c = rect(b.x, b.y, b.width + 50, b.height - 40);
         assert_eq!(
-            compute_adjustments(&b, &c, &DISPLAY, &gap()),
+            compute_adjustments(&b, &c, &GapFrame::flat(DISPLAY), &gap()),
             vec![
                 EdgeAdjustment::OuterGap {
                     edge: Edge::Bottom,
@@ -459,7 +474,7 @@ mod tests {
         let b = rect(505, 10, 485, 780);
         let c = rect(505, 10, 465, 780);
         assert_eq!(
-            compute_adjustments(&b, &c, &DISPLAY, &gap()),
+            compute_adjustments(&b, &c, &GapFrame::flat(DISPLAY), &gap()),
             vec![
                 EdgeAdjustment::OuterGap {
                     edge: Edge::Right,
@@ -479,7 +494,7 @@ mod tests {
         let b = rect(10, 10, 980, 780);
         let c = rect(40, 10, 950, 780);
         assert_eq!(
-            compute_adjustments(&b, &c, &DISPLAY, &gap()),
+            compute_adjustments(&b, &c, &GapFrame::flat(DISPLAY), &gap()),
             vec![EdgeAdjustment::OuterGap {
                 edge: Edge::Left,
                 value: 40,
@@ -541,10 +556,35 @@ mod tests {
     }
 
     #[test]
+    fn screen_origin_top_gap_measured_from_physical_top() {
+        // Notched display: physical 0..800, 38pt reserved, gaps from the screen edge.
+        let frame = GapFrame {
+            origin: DISPLAY,
+            usable: rect(0, 38, 1000, 762),
+        };
+        let gap = OuterGap {
+            top: 50,
+            right: 10,
+            bottom: 10,
+            left: 10,
+        };
+        // Single window tiled at y=50 (max(0+50, 38)); drag its top edge down 20pt.
+        let b = rect(10, 50, 980, 740);
+        let c = rect(10, 70, 980, 720);
+        assert_eq!(
+            compute_adjustments(&b, &c, &frame, &gap),
+            vec![EdgeAdjustment::OuterGap {
+                edge: Edge::Top,
+                value: 70,
+            }]
+        );
+    }
+
+    #[test]
     fn small_jitter_ignored() {
         let b = main_window();
         let c = rect(b.x, b.y, b.width + 1, b.height);
-        assert!(compute_adjustments(&b, &c, &DISPLAY, &gap()).is_empty());
+        assert!(compute_adjustments(&b, &c, &GapFrame::flat(DISPLAY), &gap()).is_empty());
     }
 
     #[test]
@@ -554,7 +594,7 @@ mod tests {
         let b = rect(1010, 10, 485, 780);
         let c = rect(1010, 10, 585, 780);
         assert_eq!(
-            compute_adjustments(&b, &c, &display, &gap()),
+            compute_adjustments(&b, &c, &GapFrame::flat(display), &gap()),
             vec![EdgeAdjustment::Layout {
                 edge: Edge::Right,
                 position: 585,
@@ -601,7 +641,7 @@ mod tests {
             window_id: 1,
             display_id: 1,
             baseline: b,
-            display_frame: DISPLAY,
+            gap_frame: GapFrame::flat(DISPLAY),
             baseline_gap: gap(),
             layout_name: "tatami".into(),
             latest: b,

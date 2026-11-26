@@ -69,8 +69,10 @@ fn retile_single_display<M: WindowManipulator>(
     // First, handle any fullscreen windows on this display
     let fullscreen_data = {
         let state = state.borrow();
-        let outer_gap = state.outer_gap_for(display_id);
         let Some(display) = state.displays.get(&display_id) else {
+            return;
+        };
+        let Some(area) = state.tiling_area(display_id) else {
             return;
         };
         let fullscreen_windows: Vec<_> = state
@@ -88,10 +90,8 @@ fn retile_single_display<M: WindowManipulator>(
         if fullscreen_windows.is_empty() {
             None
         } else {
-            let frame_x = display.frame.x + outer_gap.left as i32;
-            let frame_y = display.frame.y + outer_gap.top as i32;
-            let frame_width = display.frame.width.saturating_sub(outer_gap.horizontal());
-            let frame_height = display.frame.height.saturating_sub(outer_gap.vertical());
+            let (frame_x, frame_y, frame_width, frame_height) =
+                (area.x, area.y, area.width, area.height);
             Some((
                 fullscreen_windows,
                 frame_x,
@@ -133,7 +133,7 @@ fn retile_single_display<M: WindowManipulator>(
     }
 
     // Get layout parameters with immutable borrow
-    let (window_ids, usable_width, usable_height, display_frame, layout_name, outer_gap) = {
+    let (window_ids, usable_width, usable_height, display_frame, layout_name, offset) = {
         let state = state.borrow();
         let Some(display) = state.displays.get(&display_id) else {
             return;
@@ -144,30 +144,30 @@ fn retile_single_display<M: WindowManipulator>(
         }
         let window_ids: Vec<u32> = visible_windows.iter().map(|w| w.id).collect();
         let layout_name = state.current_layout_for_display(display_id).to_string();
-        let outer_gap = state.outer_gap_for(display_id);
-        // Subtract outer gap from dimensions before sending to layout engine
-        let usable_width = display.frame.width.saturating_sub(outer_gap.horizontal());
-        let usable_height = display.frame.height.saturating_sub(outer_gap.vertical());
+        // The layout engine tiles the area left after outer gaps, from (0, 0).
+        let Some(area) = state.tiling_area(display_id) else {
+            return;
+        };
         (
             window_ids,
-            usable_width,
-            usable_height,
+            area.width,
+            area.height,
             display.frame,
             layout_name,
-            outer_gap,
+            (area.x - display.frame.x, area.y - display.frame.y),
         )
     };
 
     let mut manager = layout_engine_manager.borrow_mut();
     match manager.request_layout(&layout_name, usable_width, usable_height, &window_ids) {
         Ok(geometries) => {
-            // Add outer gap offset to geometries before applying
+            // Offset geometries from the tiling area to the display frame
             let adjusted_geometries: Vec<_> = geometries
                 .into_iter()
                 .filter(|g| Some(g.id) != skip)
                 .map(|mut g| {
-                    g.x += outer_gap.left as i32;
-                    g.y += outer_gap.top as i32;
+                    g.x += offset.0;
+                    g.y += offset.1;
                     g
                 })
                 .collect();

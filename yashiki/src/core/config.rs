@@ -1,5 +1,5 @@
 use yashiki_ipc::{
-    AutoRaiseMode, CursorWarpMode, MenuBarMode, MouseResizeMode, OuterGap,
+    AutoRaiseMode, CursorWarpMode, MenuBarMode, MouseResizeMode, OuterGap, OuterGapOrigin,
     DEFAULT_MOUSE_RESIZE_INTERVAL_MS,
 };
 
@@ -16,6 +16,7 @@ pub struct Config {
     pub mouse_resize_interval_ms: u64,
     pub menu_bar: MenuBarMode,
     pub outer_gap: OuterGap,
+    pub outer_gap_origin: OuterGapOrigin,
     pub init_completed: bool,
 }
 
@@ -30,6 +31,7 @@ impl Default for Config {
             mouse_resize_interval_ms: DEFAULT_MOUSE_RESIZE_INTERVAL_MS,
             menu_bar: MenuBarMode::default(),
             outer_gap: OuterGap::default(),
+            outer_gap_origin: OuterGapOrigin::default(),
             init_completed: false,
         }
     }

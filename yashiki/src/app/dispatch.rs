@@ -113,6 +113,8 @@ fn space_gate(cmd: &Command) -> Option<SpaceGate<'_>> {
         | Command::GetMenuBarStatus
         | Command::SetOuterGap { .. }
         | Command::GetOuterGap { .. }
+        | Command::SetOuterGapOrigin { .. }
+        | Command::GetOuterGapOrigin
         | Command::SetLogLevel { .. }
         | Command::GetLogLevel
         | Command::Quit => None,

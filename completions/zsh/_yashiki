@@ -160,6 +160,8 @@ _yashiki_subcommands() {
         'get-menu-bar-status:Get current menu bar tag indicator status'
         'set-outer-gap:Set outer gap'
         'get-outer-gap:Get current outer gap'
+        'set-outer-gap-origin:Set where outer gaps are measured from'
+        'get-outer-gap-origin:Get where outer gaps are measured from'
         'subscribe:Subscribe to state change events'
         'quit:Quit the yashiki daemon'
     )
@@ -218,7 +220,7 @@ _yashiki() {
     case $state in
         args)
             case $line[1] in
-                start|version|tag-view-last|window-toggle-fullscreen|window-toggle-float|window-close|list-outputs|get-state|focused-window|exec-path|list-rules|get-cursor-warp|get-auto-raise|get-mouse-resize|get-menu-bar-status|get-mode|quit)
+                start|version|tag-view-last|window-toggle-fullscreen|window-toggle-float|window-close|list-outputs|get-state|focused-window|exec-path|list-rules|get-cursor-warp|get-auto-raise|get-mouse-resize|get-menu-bar-status|get-outer-gap-origin|get-mode|quit)
                     # No arguments
                     ;;
                 declare-mode|enter-mode)
@@ -326,6 +328,13 @@ _yashiki() {
                     ;;
                 get-outer-gap)
                     _arguments '--output[Output ID or name]:output:'
+                    ;;
+                set-outer-gap-origin)
+                    local origins=(
+                        'usable:Below the menu bar / notch area (default)'
+                        'screen:From the physical screen edge'
+                    )
+                    _describe -t origins 'origin' origins
                     ;;
                 subscribe)
                     _arguments \

@@ -344,6 +344,19 @@ yashiki get-outer-gap --output 2                # Get the gap in effect on displ
 Per-display gaps (including ones set by [mouse resize](#mouse-resize)) are kept if the display is
 disconnected and come back when it reconnects.
 
+By default gaps are measured from the usable area, below the space macOS reserves at the top of
+the screen. That space differs per display: 0 on an external monitor with the menu bar hidden, but
+about 38pt on a notched MacBook display even with the menu bar hidden (the notch safe area). So the
+same top gap ends up lower on a notched screen. With `screen`, gaps are measured from the physical
+screen edge instead, and the top offset is the larger of the gap and the reserved space: a 50pt
+top gap looks the same on both displays, and a small gap still keeps windows clear of the notch.
+
+```sh
+yashiki set-outer-gap-origin usable   # Gaps start below the menu bar / notch area (default)
+yashiki set-outer-gap-origin screen   # Gaps start at the physical screen edge
+yashiki get-outer-gap-origin          # Get current origin
+```
+
 ### State Streaming
 
 Subscribe to real-time state change events (useful for status bars like engawa):

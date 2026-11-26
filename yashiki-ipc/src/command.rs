@@ -37,6 +37,19 @@ pub enum MouseResizeMode {
 /// Default throttle interval for live retiling during a mouse resize.
 pub const DEFAULT_MOUSE_RESIZE_INTERVAL_MS: u64 = 80;
 
+/// Where outer gaps are measured from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum OuterGapOrigin {
+    /// From the usable area: below the space macOS reserves at the top
+    /// (menu bar / notch), so the gap adds to it.
+    #[default]
+    Usable,
+    /// From the physical screen edge, never entering the reserved space: the top
+    /// offset is the larger of the gap and the reserved space.
+    Screen,
+}
+
 /// Menu bar status - controls the native menu bar tag indicator
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -779,6 +792,11 @@ pub enum Command {
         output: Option<OutputSpecifier>,
     },
 
+    SetOuterGapOrigin {
+        origin: OuterGapOrigin,
+    },
+    GetOuterGapOrigin,
+
     // Log level
     SetLogLevel {
         level: String,
@@ -864,6 +882,9 @@ pub enum Response {
     },
     OuterGap {
         outer_gap: OuterGap,
+    },
+    OuterGapOrigin {
+        origin: OuterGapOrigin,
     },
     LogLevel {
         level: String,

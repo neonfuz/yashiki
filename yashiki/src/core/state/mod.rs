@@ -225,6 +225,15 @@ impl State {
             .unwrap_or(self.config.outer_gap)
     }
 
+    /// Area windows are tiled into on `display_id`, after outer gaps.
+    pub fn tiling_area(&self, display_id: DisplayId) -> Option<Rect> {
+        let display = self.displays.get(&display_id)?;
+        Some(display.tiling_area(
+            self.config.outer_gap_origin,
+            &self.outer_gap_for(display_id),
+        ))
+    }
+
     /// Set the outer gap for one display. Matching the global gap drops the override.
     pub fn set_display_outer_gap(&mut self, display_id: DisplayId, gap: OuterGap) {
         if gap == self.config.outer_gap {

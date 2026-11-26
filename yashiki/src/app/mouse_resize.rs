@@ -26,7 +26,7 @@ use super::retile::{do_retile, do_retile_except};
 use super::RunLoopContext;
 use crate::core::mouse_resize::{
     apply_gap_adjustments, cursor_grabs_moved_edge, is_resize, press_on_moved_edge, EdgeAdjustment,
-    ResizeSession,
+    GapFrame, ResizeSession,
 };
 use crate::core::{Rect, State, WindowId};
 use crate::event::DraggedFrame;
@@ -144,7 +144,10 @@ fn try_start_session(
         window_id: window.id,
         display_id,
         baseline: window.frame,
-        display_frame: display.frame,
+        gap_frame: GapFrame {
+            origin: display.gap_origin(state.config.outer_gap_origin),
+            usable: display.frame,
+        },
         baseline_gap: state.outer_gap_for(display_id),
         layout_name: state.current_layout_for_display(display_id).to_string(),
         latest: drag.frame,
@@ -391,8 +394,7 @@ fn layout_request_for_display(
     state: &State,
     display_id: DisplayId,
 ) -> Option<(u32, u32, Vec<u32>)> {
-    let display = state.displays.get(&display_id)?;
-    let gap = state.outer_gap_for(display_id);
+    let area = state.tiling_area(display_id)?;
     let window_ids: Vec<u32> = state
         .visible_windows_on_display(display_id)
         .iter()
@@ -401,9 +403,5 @@ fn layout_request_for_display(
     if window_ids.is_empty() {
         return None;
     }
-    Some((
-        display.frame.width.saturating_sub(gap.horizontal()),
-        display.frame.height.saturating_sub(gap.vertical()),
-        window_ids,
-    ))
+    Some((area.width, area.height, window_ids))
 }

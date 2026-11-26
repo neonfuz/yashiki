@@ -20,8 +20,8 @@ use app::LogLevelSetter;
 use ipc::IpcClient;
 use yashiki_ipc::{
     AutoRaiseMode, ButtonInfo, ButtonState, Command, CursorWarpMode, Direction, EventFilter,
-    GlobPattern, MenuBarMode, MouseResizeMode, OutputDirection, OutputSpecifier, Response,
-    RuleAction, RuleMatcher, WindowLevel, WindowLevelName, WindowLevelOther, WindowRule,
+    GlobPattern, MenuBarMode, MouseResizeMode, OuterGapOrigin, OutputDirection, OutputSpecifier,
+    Response, RuleAction, RuleMatcher, WindowLevel, WindowLevelName, WindowLevelOther, WindowRule,
     WindowStatus, DEFAULT_MOUSE_RESIZE_INTERVAL_MS,
 };
 
@@ -84,6 +84,8 @@ enum SubCommand {
     GetMenuBarStatus(GetMenuBarStatusCmd),
     SetOuterGap(SetOuterGapCmd),
     GetOuterGap(GetOuterGapCmd),
+    SetOuterGapOrigin(SetOuterGapOriginCmd),
+    GetOuterGapOrigin(GetOuterGapOriginCmd),
     SetLogLevel(SetLogLevelCmd),
     GetLogLevel(GetLogLevelCmd),
     Subscribe(SubscribeCmd),
@@ -563,6 +565,20 @@ struct GetOuterGapCmd {
     output: Option<String>,
 }
 
+/// Set where outer gaps are measured from
+#[derive(FromArgs)]
+#[argh(subcommand, name = "set-outer-gap-origin")]
+struct SetOuterGapOriginCmd {
+    /// origin: usable (below the menu bar / notch, default), screen (from the physical screen edge)
+    #[argh(positional)]
+    origin: String,
+}
+
+/// Get where outer gaps are measured from
+#[derive(FromArgs)]
+#[argh(subcommand, name = "get-outer-gap-origin")]
+struct GetOuterGapOriginCmd {}
+
 /// Set the log level at runtime (file logging mode only)
 #[derive(FromArgs)]
 #[argh(subcommand, name = "set-log-level")]
@@ -889,6 +905,13 @@ fn run_cli(subcmd: SubCommand) -> Result<()> {
             };
             println!("{}", mode_str);
         }
+        Response::OuterGapOrigin { origin } => {
+            let s = match origin {
+                OuterGapOrigin::Usable => "usable",
+                OuterGapOrigin::Screen => "screen",
+            };
+            println!("{}", s);
+        }
         Response::OuterGap { outer_gap } => {
             println!("{}", outer_gap);
         }
@@ -1138,6 +1161,10 @@ fn to_command(subcmd: SubCommand) -> Result<Command> {
         SubCommand::GetOuterGap(cmd) => Ok(Command::GetOuterGap {
             output: parse_output_specifier(cmd.output),
         }),
+        SubCommand::SetOuterGapOrigin(cmd) => Ok(Command::SetOuterGapOrigin {
+            origin: parse_outer_gap_origin(&cmd.origin)?,
+        }),
+        SubCommand::GetOuterGapOrigin(_) => Ok(Command::GetOuterGapOrigin),
         SubCommand::SetLogLevel(cmd) => Ok(Command::SetLogLevel { level: cmd.level }),
         SubCommand::GetLogLevel(_) => Ok(Command::GetLogLevel),
         SubCommand::Quit(_) => Ok(Command::Quit),
@@ -1460,6 +1487,13 @@ fn parse_command(args: &[String]) -> Result<Command> {
                 output: parse_output_specifier(cmd.output),
             })
         }
+        "set-outer-gap-origin" => {
+            let cmd: SetOuterGapOriginCmd = from_argh(cmd_name, &cmd_args)?;
+            Ok(Command::SetOuterGapOrigin {
+                origin: parse_outer_gap_origin(&cmd.origin)?,
+            })
+        }
+        "get-outer-gap-origin" => Ok(Command::GetOuterGapOrigin),
         "get-outer-gap" => {
             let cmd: GetOuterGapCmd = from_argh(cmd_name, &cmd_args)?;
             Ok(Command::GetOuterGap {
@@ -1524,6 +1558,14 @@ fn parse_mouse_resize_mode(s: &str) -> Result<MouseResizeMode> {
         "disabled" => Ok(MouseResizeMode::Disabled),
         "enabled" => Ok(MouseResizeMode::Enabled),
         _ => bail!("Unknown mouse resize mode: {} (use disabled, enabled)", s),
+    }
+}
+
+fn parse_outer_gap_origin(s: &str) -> Result<OuterGapOrigin> {
+    match s.to_lowercase().as_str() {
+        "usable" => Ok(OuterGapOrigin::Usable),
+        "screen" => Ok(OuterGapOrigin::Screen),
+        _ => bail!("Unknown outer gap origin: {} (use usable, screen)", s),
     }
 }
 

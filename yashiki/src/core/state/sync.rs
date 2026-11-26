@@ -229,15 +229,18 @@ pub fn sync_all<W: WindowSystem>(state: &mut State, ws: &W) -> (Vec<WindowMove>,
             .and_modify(|display| {
                 display.name = info.name.clone();
                 display.frame = Rect::from_bounds(&info.frame);
+                display.top_inset = info.top_inset;
                 display.is_main = info.is_main;
             })
             .or_insert_with(|| {
-                Display::new(
+                let mut display = Display::new(
                     info.id,
                     info.name.clone(),
                     Rect::from_bounds(&info.frame),
                     info.is_main,
-                )
+                );
+                display.top_inset = info.top_inset;
+                display
             });
         if info.is_main && state.focused_display == 0 {
             state.focused_display = info.id;

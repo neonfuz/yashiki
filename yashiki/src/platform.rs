@@ -852,6 +852,7 @@ pub mod mock {
                 width,
                 height,
             },
+            top_inset: 0,
             is_main: id == 1,
         }
     }

@@ -666,6 +666,15 @@ pub fn process_command(
             CommandResult::with_response(Response::OuterGap { outer_gap })
         }
 
+        Command::SetOuterGapOrigin { origin } => {
+            tracing::info!("Set outer gap origin: {:?}", origin);
+            state.config.outer_gap_origin = *origin;
+            CommandResult::ok_with_effects(vec![Effect::Retile])
+        }
+        Command::GetOuterGapOrigin => CommandResult::with_response(Response::OuterGapOrigin {
+            origin: state.config.outer_gap_origin,
+        }),
+
         // Log level - handled in ipc_source_callback (needs RunLoopContext)
         Command::SetLogLevel { .. } | Command::GetLogLevel => CommandResult::ok(),
 

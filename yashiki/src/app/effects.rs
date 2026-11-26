@@ -97,15 +97,14 @@ pub fn execute_effects<M: WindowManipulator>(
             } => {
                 let applied = {
                     let state = state.borrow();
-                    let outer_gap = state.outer_gap_for(display_id);
-                    if let Some(display) = state.displays.get(&display_id) {
+                    if let Some(area) = state.tiling_area(display_id) {
                         manipulator.set_window_frame(
                             window_id,
                             pid,
-                            display.frame.x + outer_gap.left as i32,
-                            display.frame.y + outer_gap.top as i32,
-                            display.frame.width.saturating_sub(outer_gap.horizontal()),
-                            display.frame.height.saturating_sub(outer_gap.vertical()),
+                            area.x,
+                            area.y,
+                            area.width,
+                            area.height,
                         );
                         true
                     } else {

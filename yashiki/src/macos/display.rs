@@ -114,7 +114,10 @@ pub type DisplayId = u32;
 pub struct DisplayInfo {
     pub id: DisplayId,
     pub name: String,
+    /// Usable area: physical bounds minus `top_inset`.
     pub frame: Bounds,
+    /// Points the OS reserves at the top (menu bar / notch safe area).
+    pub top_inset: u32,
     pub is_main: bool,
 }
 
@@ -252,6 +255,7 @@ pub fn get_all_displays() -> Vec<DisplayInfo> {
                     width: bounds.width,
                     height: visible_height,
                 },
+                top_inset: top_inset.max(0.0) as u32,
                 is_main: display_id == main_display_id,
             }
         })
