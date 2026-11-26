@@ -13,6 +13,7 @@ macOS tiling window manager written in Rust.
 - **Cursor warp** - Mouse follows focus (configurable: disabled, on-output-change, on-focus-change)
 - **Auto-raise** - Focus follows mouse with optional delay (focus window when cursor enters)
 - **Mouse resize** - Drag tiled window edges to adjust the main/stack split and outer gaps
+- **Mouse move** - Modifier-drag a tiled window to slide the whole layout around its display
 - **Keybinding modes** - Named modes (river-style) for context-dependent hotkeys (e.g., resize mode, passthrough mode)
 - **State streaming** - Real-time events for status bars and external tools
 - **No SIP disable required** - Uses the public Accessibility API, plus a few optional read-only private CGS calls to detect native fullscreen Spaces
@@ -312,6 +313,27 @@ yashiki set-mouse-resize enabled                # Live retile at most every 80ms
 yashiki set-mouse-resize enabled --interval 50  # Retile more often (smoother, more CPU)
 yashiki get-mouse-resize                        # Get current mode and interval
 ```
+
+### Mouse Move
+
+Hold a modifier (Option by default) and drag a tiled window by its title bar to move the whole
+layout on that display with it. Yashiki shifts that display's outer gaps by the distance you drag,
+so every tiled window follows and nothing is resized. The layout stops at the screen edges (and
+never moves under the menu bar / notch area). Without the modifier, title-bar drags behave as before.
+
+Other windows follow live (at the [mouse resize](#mouse-resize) interval); the dragged window
+snaps into its new slot on release. Like mouse resize, this sets per-display gaps that last until
+yashiki restarts.
+
+```sh
+yashiki set-mouse-move disabled                 # Default
+yashiki set-mouse-move enabled                  # Option + drag moves the layout
+yashiki set-mouse-move enabled --modifier cmd   # Use Cmd instead (alt, cmd, ctrl, shift)
+yashiki get-mouse-move                          # Get current mode and modifier
+```
+
+macOS uses Option-click on another app's window to hide the current app. If that gets in the way,
+pick a different modifier.
 
 ### Menu Bar Tag Indicator
 

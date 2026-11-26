@@ -156,6 +156,8 @@ _yashiki_subcommands() {
         'get-auto-raise:Get current auto-raise mode'
         'set-mouse-resize:Set mouse resize mode (drag window edges to adjust layout)'
         'get-mouse-resize:Get current mouse resize mode'
+        'set-mouse-move:Set mouse move mode (modifier-drag moves the layout)'
+        'get-mouse-move:Get current mouse move mode'
         'set-menu-bar-status:Set menu bar tag indicator status'
         'get-menu-bar-status:Get current menu bar tag indicator status'
         'set-outer-gap:Set outer gap'
@@ -220,7 +222,7 @@ _yashiki() {
     case $state in
         args)
             case $line[1] in
-                start|version|tag-view-last|window-toggle-fullscreen|window-toggle-float|window-close|list-outputs|get-state|focused-window|exec-path|list-rules|get-cursor-warp|get-auto-raise|get-mouse-resize|get-menu-bar-status|get-outer-gap-origin|get-mode|quit)
+                start|version|tag-view-last|window-toggle-fullscreen|window-toggle-float|window-close|list-outputs|get-state|focused-window|exec-path|list-rules|get-cursor-warp|get-auto-raise|get-mouse-resize|get-mouse-move|get-menu-bar-status|get-outer-gap-origin|get-mode|quit)
                     # No arguments
                     ;;
                 declare-mode|enter-mode)
@@ -312,6 +314,11 @@ _yashiki() {
                     _arguments \
                         '--delay[Delay in milliseconds before raising]:delay (ms):' \
                         '1:mode:_yashiki_auto_raise_modes'
+                    ;;
+                set-mouse-move)
+                    _arguments \
+                        '--modifier[Modifier to hold when starting the drag]:modifier:(alt cmd ctrl shift)' \
+                        '1:mode:(disabled enabled)'
                     ;;
                 set-mouse-resize)
                     _arguments \

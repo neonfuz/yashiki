@@ -34,6 +34,27 @@ pub enum MouseResizeMode {
     Enabled,
 }
 
+/// Mouse move mode - controls dragging a tiled window to move the whole layout
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MouseMoveMode {
+    #[default]
+    Disabled,
+    Enabled,
+}
+
+/// Modifier key that must be held when a drag starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MouseModifier {
+    /// Option / Alt
+    #[default]
+    Alt,
+    Cmd,
+    Ctrl,
+    Shift,
+}
+
 /// Default throttle interval for live retiling during a mouse resize.
 pub const DEFAULT_MOUSE_RESIZE_INTERVAL_MS: u64 = 80;
 
@@ -773,6 +794,13 @@ pub enum Command {
     },
     GetMouseResize,
 
+    // Mouse move (modifier + drag a tiled window to move the whole layout)
+    SetMouseMove {
+        mode: MouseMoveMode,
+        modifier: MouseModifier,
+    },
+    GetMouseMove,
+
     // Menu bar tag indicator
     SetMenuBarStatus {
         mode: MenuBarMode,
@@ -876,6 +904,10 @@ pub enum Response {
     MouseResize {
         mode: MouseResizeMode,
         interval_ms: u64,
+    },
+    MouseMove {
+        mode: MouseMoveMode,
+        modifier: MouseModifier,
     },
     MenuBarStatus {
         mode: MenuBarMode,
@@ -1870,6 +1902,25 @@ mod tests {
             Command::SetMouseResize {
                 mode: MouseResizeMode::Enabled,
                 interval_ms: 80
+            }
+        ));
+    }
+
+    #[test]
+    fn test_command_set_mouse_move_serialization() {
+        let cmd = Command::SetMouseMove {
+            mode: MouseMoveMode::Enabled,
+            modifier: MouseModifier::Cmd,
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        assert!(json.contains("\"type\":\"set_mouse_move\""));
+        assert!(json.contains("\"modifier\":\"cmd\""));
+        let deserialized: Command = serde_json::from_str(&json).unwrap();
+        assert!(matches!(
+            deserialized,
+            Command::SetMouseMove {
+                mode: MouseMoveMode::Enabled,
+                modifier: MouseModifier::Cmd
             }
         ));
     }

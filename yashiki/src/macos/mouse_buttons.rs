@@ -27,9 +27,27 @@ use core_graphics::event::{
     CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventType,
     CallbackResult,
 };
+use yashiki_ipc::MouseModifier;
 
 extern "C" {
     fn CGEventTapEnable(tap: CFMachPortRef, enable: bool);
+    fn CGEventSourceFlagsState(state_id: i32) -> u64;
+}
+
+/// `CGEventFlags` bit for each modifier.
+fn modifier_mask(modifier: MouseModifier) -> u64 {
+    match modifier {
+        MouseModifier::Shift => 0x0002_0000,
+        MouseModifier::Ctrl => 0x0004_0000,
+        MouseModifier::Alt => 0x0008_0000,
+        MouseModifier::Cmd => 0x0010_0000,
+    }
+}
+
+/// Whether `modifier` is held right now. Fallback for when no press was recorded.
+pub fn is_modifier_down(modifier: MouseModifier) -> bool {
+    const COMBINED_SESSION_STATE: i32 = 0;
+    unsafe { CGEventSourceFlagsState(COMBINED_SESSION_STATE) & modifier_mask(modifier) != 0 }
 }
 
 /// One press of the left mouse button.
@@ -44,12 +62,19 @@ pub struct MouseGesture {
     /// compare a drag against where the window really was, which can differ from
     /// its tile (fixed-size apps, apps that snap to character cells).
     pub window_frames: Arc<HashMap<u32, Bounds>>,
+    /// Modifier keys held when the button went down (`CGEventFlags` bits).
+    pub modifier_flags: u64,
 }
 
 impl MouseGesture {
     /// Actual frame of `window_id` when the button went down, if it was on screen.
     pub fn frame_at_press(&self, window_id: u32) -> Option<Bounds> {
         self.window_frames.get(&window_id).copied()
+    }
+
+    /// Whether `modifier` was held when the button went down.
+    pub fn had_modifier(&self, modifier: MouseModifier) -> bool {
+        self.modifier_flags & modifier_mask(modifier) != 0
     }
 
     /// True while the button is held, or if it was released within `grace`.
@@ -115,11 +140,13 @@ fn run_watcher() {
                     // Snapshot before the press reaches the app (a session tap sees it
                     // first), so frames are from before any move or resize begins.
                     let window_frames = Arc::new(on_screen_window_frames());
+                    let modifier_flags = event.get_flags().bits();
                     *LAST_GESTURE.lock().unwrap() = Some(MouseGesture {
                         down_at: (p.x, p.y),
                         down_time,
                         up_time: None,
                         window_frames,
+                        modifier_flags,
                     });
                 }
                 CGEventType::LeftMouseUp => {

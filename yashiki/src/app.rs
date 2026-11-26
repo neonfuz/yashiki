@@ -615,10 +615,14 @@ impl App {
                 }
             }
 
-            // Sync drag-frame capture with mouse resize config
+            // Sync drag-frame capture with mouse resize / mouse move config
             {
-                let enabled = ctx.state.borrow().config.mouse_resize_mode
-                    == yashiki_ipc::MouseResizeMode::Enabled;
+                // Mouse resize and mouse move share the drag machinery.
+                let enabled = {
+                    let config = &ctx.state.borrow().config;
+                    config.mouse_resize_mode == yashiki_ipc::MouseResizeMode::Enabled
+                        || config.mouse_move_mode == yashiki_ipc::MouseMoveMode::Enabled
+                };
                 macos::set_capture_drag_frames(enabled);
                 if enabled {
                     macos::start_mouse_button_watcher();

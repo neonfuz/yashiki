@@ -90,9 +90,20 @@ impl GapFrame {
     }
 }
 
+/// What a drag does to the layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DragKind {
+    /// Dragging edges: outer edges change gaps, interior edges go to the layout.
+    Resize,
+    /// Dragging the whole window (with the move modifier held): the display's
+    /// tiled area follows it by shifting the outer gaps.
+    Move,
+}
+
 /// An in-progress drag of one tiled window.
 #[derive(Debug, Clone)]
 pub struct ResizeSession {
+    pub kind: DragKind,
     pub window_id: WindowId,
     pub display_id: DisplayId,
     /// The window's tile (the frame yashiki laid it out at) when the drag started.
@@ -132,6 +143,14 @@ impl ResizeSession {
     }
 
     pub fn adjustments(&self) -> Vec<EdgeAdjustment> {
+        if self.kind == DragKind::Move {
+            return compute_move(
+                &self.start,
+                &self.latest,
+                &self.gap_frame,
+                &self.baseline_gap,
+            );
+        }
         compute_adjustments(
             &self.baseline,
             &self.start,
@@ -159,6 +178,65 @@ pub fn is_resize(start: &Rect, current: &Rect) -> bool {
     let both_x = moved(c.left, s.left) && moved(c.right, s.right);
     let both_y = moved(c.top, s.top) && moved(c.bottom, s.bottom);
     size_changed && !both_x && !both_y
+}
+
+/// True if going from `start` to `current` moved the window without resizing it.
+pub fn is_move(start: &Rect, current: &Rect) -> bool {
+    let moved = |a: i32, b: i32| (a - b).abs() >= MOVE_THRESHOLD;
+    let same_size = !moved(current.width as i32, start.width as i32)
+        && !moved(current.height as i32, start.height as i32);
+    same_size && (moved(current.x, start.x) || moved(current.y, start.y))
+}
+
+/// True if `point` lies inside `rect`.
+pub fn point_in_rect(rect: &Rect, (x, y): (f64, f64)) -> bool {
+    x >= rect.x as f64
+        && x <= (rect.x + rect.width as i32) as f64
+        && y >= rect.y as f64
+        && y <= (rect.y + rect.height as i32) as f64
+}
+
+/// Outer gaps that shift the display's tiled area by how far the window moved
+/// from `start` to `current`, as `OuterGap` adjustments for all four sides.
+///
+/// The area keeps its size and stops at the usable edges (never under the menu
+/// bar / notch); gaps are measured from `frame.origin` like everywhere else.
+pub fn compute_move(
+    start: &Rect,
+    current: &Rect,
+    frame: &GapFrame,
+    gap: &OuterGap,
+) -> Vec<EdgeAdjustment> {
+    let area = edges(&frame.area(gap));
+    let usable = edges(&frame.usable);
+    let origin = edges(&frame.origin);
+    // Clamp so the area keeps its size and stays inside the usable region. If the
+    // area somehow doesn't fit, `max` wins and it doesn't move on that axis.
+    let dx = (current.x - start.x)
+        .min(usable.right - area.right)
+        .max(usable.left - area.left);
+    let dy = (current.y - start.y)
+        .min(usable.bottom - area.bottom)
+        .max(usable.top - area.top);
+    let value = |v: i32| v.max(0) as u32;
+    vec![
+        EdgeAdjustment::OuterGap {
+            edge: Edge::Left,
+            value: value(area.left + dx - origin.left),
+        },
+        EdgeAdjustment::OuterGap {
+            edge: Edge::Right,
+            value: value(origin.right - (area.right + dx)),
+        },
+        EdgeAdjustment::OuterGap {
+            edge: Edge::Top,
+            value: value(area.top + dy - origin.top),
+        },
+        EdgeAdjustment::OuterGap {
+            edge: Edge::Bottom,
+            value: value(origin.bottom - (area.bottom + dy)),
+        },
+    ]
 }
 
 /// True if `cursor` is on (within [`GRAB_TOLERANCE`] of) an edge of `current`
@@ -667,6 +745,117 @@ mod tests {
         );
     }
 
+    fn gaps(adjustments: &[EdgeAdjustment]) -> OuterGap {
+        apply_gap_adjustments(OuterGap::default(), adjustments)
+    }
+
+    #[test]
+    fn move_detection() {
+        let start = main_window();
+        assert!(is_move(&start, &rect(60, 40, 485, 780)));
+        assert!(!is_move(&start, &start));
+        // Resizes are not moves.
+        assert!(!is_move(&start, &rect(10, 10, 520, 780)));
+        assert!(!is_move(&start, &rect(40, 10, 455, 780)));
+    }
+
+    #[test]
+    fn move_shifts_all_gaps() {
+        // 40pt gaps all round (room to move); drag right 30 and down 20.
+        let start = rect(40, 40, 400, 700);
+        let moved = rect(70, 60, 400, 700);
+        assert_eq!(
+            gaps(&compute_move(
+                &start,
+                &moved,
+                &GapFrame::flat(DISPLAY),
+                &OuterGap::all(40)
+            )),
+            OuterGap {
+                top: 60,
+                right: 10,
+                bottom: 20,
+                left: 70,
+            }
+        );
+    }
+
+    #[test]
+    fn move_stops_at_screen_edge() {
+        // Gaps 10; dragging 100 left can only shift the area by 10.
+        let start = main_window();
+        let moved = rect(start.x - 100, start.y, start.width, start.height);
+        assert_eq!(
+            gaps(&compute_move(
+                &start,
+                &moved,
+                &GapFrame::flat(DISPLAY),
+                &gap()
+            )),
+            OuterGap {
+                top: 10,
+                right: 20,
+                bottom: 10,
+                left: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn move_respects_reserved_top_with_screen_origin() {
+        // Physical 0..800, 38pt reserved; gaps measured from the screen edge.
+        let frame = GapFrame {
+            origin: DISPLAY,
+            usable: rect(0, 38, 1000, 762),
+        };
+        let gap = OuterGap {
+            top: 50,
+            right: 10,
+            bottom: 10,
+            left: 10,
+        };
+        // Area is y 50..790. Dragging up 100 stops at the reserved band (y=38).
+        let start = rect(10, 50, 980, 740);
+        let moved = rect(10, -50, 980, 740);
+        assert_eq!(
+            gaps(&compute_move(&start, &moved, &frame, &gap)),
+            OuterGap {
+                top: 38,
+                right: 10,
+                bottom: 22,
+                left: 10,
+            }
+        );
+    }
+
+    #[test]
+    fn move_session_adjustments_use_move_math() {
+        let b = main_window();
+        let s = ResizeSession {
+            kind: DragKind::Move,
+            window_id: 1,
+            display_id: 1,
+            baseline: b,
+            start: b,
+            gap_frame: GapFrame::flat(DISPLAY),
+            baseline_gap: gap(),
+            layout_name: "tatami".into(),
+            latest: rect(b.x + 5, b.y, b.width, b.height),
+            dirty: true,
+            started_at: Instant::now(),
+            last_change: Instant::now(),
+        };
+        assert_eq!(
+            gaps(&s.adjustments()),
+            OuterGap {
+                top: 10,
+                right: 5,
+                bottom: 10,
+                left: 15,
+            }
+        );
+    }
+
     #[test]
     fn small_jitter_ignored() {
         let b = main_window();
@@ -725,6 +914,7 @@ mod tests {
     fn session_update_tracks_dirty() {
         let b = main_window();
         let mut s = ResizeSession {
+            kind: DragKind::Resize,
             window_id: 1,
             display_id: 1,
             baseline: b,

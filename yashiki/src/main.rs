@@ -20,9 +20,9 @@ use app::LogLevelSetter;
 use ipc::IpcClient;
 use yashiki_ipc::{
     AutoRaiseMode, ButtonInfo, ButtonState, Command, CursorWarpMode, Direction, EventFilter,
-    GlobPattern, MenuBarMode, MouseResizeMode, OuterGapOrigin, OutputDirection, OutputSpecifier,
-    Response, RuleAction, RuleMatcher, WindowLevel, WindowLevelName, WindowLevelOther, WindowRule,
-    WindowStatus, DEFAULT_MOUSE_RESIZE_INTERVAL_MS,
+    GlobPattern, MenuBarMode, MouseModifier, MouseMoveMode, MouseResizeMode, OuterGapOrigin,
+    OutputDirection, OutputSpecifier, Response, RuleAction, RuleMatcher, WindowLevel,
+    WindowLevelName, WindowLevelOther, WindowRule, WindowStatus, DEFAULT_MOUSE_RESIZE_INTERVAL_MS,
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -80,6 +80,8 @@ enum SubCommand {
     GetAutoRaise(GetAutoRaiseCmd),
     SetMouseResize(SetMouseResizeCmd),
     GetMouseResize(GetMouseResizeCmd),
+    SetMouseMove(SetMouseMoveCmd),
+    GetMouseMove(GetMouseMoveCmd),
     SetMenuBarStatus(SetMenuBarStatusCmd),
     GetMenuBarStatus(GetMenuBarStatusCmd),
     SetOuterGap(SetOuterGapCmd),
@@ -530,6 +532,23 @@ struct SetMouseResizeCmd {
 #[argh(subcommand, name = "get-mouse-resize")]
 struct GetMouseResizeCmd {}
 
+/// Set mouse move mode (modifier + drag a tiled window to move the whole layout)
+#[derive(FromArgs)]
+#[argh(subcommand, name = "set-mouse-move")]
+struct SetMouseMoveCmd {
+    /// mode: disabled, enabled
+    #[argh(positional)]
+    mode: String,
+    /// modifier to hold when starting the drag: alt (default), cmd, ctrl, shift
+    #[argh(option)]
+    modifier: Option<String>,
+}
+
+/// Get current mouse move mode
+#[derive(FromArgs)]
+#[argh(subcommand, name = "get-mouse-move")]
+struct GetMouseMoveCmd {}
+
 /// Set menu bar tag indicator status
 #[derive(FromArgs)]
 #[argh(subcommand, name = "set-menu-bar-status")]
@@ -898,6 +917,19 @@ fn run_cli(subcmd: SubCommand) -> Result<()> {
             };
             println!("{} (interval: {}ms)", mode_str, interval_ms);
         }
+        Response::MouseMove { mode, modifier } => {
+            let mode_str = match mode {
+                MouseMoveMode::Disabled => "disabled",
+                MouseMoveMode::Enabled => "enabled",
+            };
+            let modifier_str = match modifier {
+                MouseModifier::Alt => "alt",
+                MouseModifier::Cmd => "cmd",
+                MouseModifier::Ctrl => "ctrl",
+                MouseModifier::Shift => "shift",
+            };
+            println!("{} (modifier: {})", mode_str, modifier_str);
+        }
         Response::MenuBarStatus { mode } => {
             let mode_str = match mode {
                 MenuBarMode::Enabled => "enabled",
@@ -1138,6 +1170,11 @@ fn to_command(subcmd: SubCommand) -> Result<Command> {
             Ok(Command::SetMouseResize { mode, interval_ms })
         }
         SubCommand::GetMouseResize(_) => Ok(Command::GetMouseResize),
+        SubCommand::SetMouseMove(cmd) => Ok(Command::SetMouseMove {
+            mode: parse_mouse_move_mode(&cmd.mode)?,
+            modifier: parse_mouse_modifier(cmd.modifier.as_deref())?,
+        }),
+        SubCommand::GetMouseMove(_) => Ok(Command::GetMouseMove),
         SubCommand::SetMenuBarStatus(cmd) => {
             let mode = parse_menu_bar_mode(&cmd.mode)?;
             Ok(Command::SetMenuBarStatus { mode })
@@ -1465,6 +1502,14 @@ fn parse_command(args: &[String]) -> Result<Command> {
             Ok(Command::SetMouseResize { mode, interval_ms })
         }
         "get-mouse-resize" => Ok(Command::GetMouseResize),
+        "set-mouse-move" => {
+            let cmd: SetMouseMoveCmd = from_argh(cmd_name, &cmd_args)?;
+            Ok(Command::SetMouseMove {
+                mode: parse_mouse_move_mode(&cmd.mode)?,
+                modifier: parse_mouse_modifier(cmd.modifier.as_deref())?,
+            })
+        }
+        "get-mouse-move" => Ok(Command::GetMouseMove),
         "set-menu-bar-status" => {
             let cmd: SetMenuBarStatusCmd = from_argh(cmd_name, &cmd_args)?;
             let mode = parse_menu_bar_mode(&cmd.mode)?;
@@ -1566,6 +1611,27 @@ fn parse_outer_gap_origin(s: &str) -> Result<OuterGapOrigin> {
         "usable" => Ok(OuterGapOrigin::Usable),
         "screen" => Ok(OuterGapOrigin::Screen),
         _ => bail!("Unknown outer gap origin: {} (use usable, screen)", s),
+    }
+}
+
+fn parse_mouse_move_mode(s: &str) -> Result<MouseMoveMode> {
+    match s.to_lowercase().as_str() {
+        "disabled" => Ok(MouseMoveMode::Disabled),
+        "enabled" => Ok(MouseMoveMode::Enabled),
+        _ => bail!("Unknown mouse move mode: {} (use disabled, enabled)", s),
+    }
+}
+
+fn parse_mouse_modifier(s: Option<&str>) -> Result<MouseModifier> {
+    let Some(s) = s else {
+        return Ok(MouseModifier::default());
+    };
+    match s.to_lowercase().as_str() {
+        "alt" | "opt" | "option" => Ok(MouseModifier::Alt),
+        "cmd" | "command" => Ok(MouseModifier::Cmd),
+        "ctrl" | "control" => Ok(MouseModifier::Ctrl),
+        "shift" => Ok(MouseModifier::Shift),
+        _ => bail!("Unknown modifier: {} (use alt, cmd, ctrl, shift)", s),
     }
 }
 

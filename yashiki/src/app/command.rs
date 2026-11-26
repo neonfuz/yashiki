@@ -622,6 +622,18 @@ pub fn process_command(
             interval_ms: state.config.mouse_resize_interval_ms,
         }),
 
+        // Mouse move
+        Command::SetMouseMove { mode, modifier } => {
+            tracing::info!("Set mouse move mode: {:?}, modifier: {:?}", mode, modifier);
+            state.config.mouse_move_mode = *mode;
+            state.config.mouse_move_modifier = *modifier;
+            CommandResult::ok()
+        }
+        Command::GetMouseMove => CommandResult::with_response(Response::MouseMove {
+            mode: state.config.mouse_move_mode,
+            modifier: state.config.mouse_move_modifier,
+        }),
+
         // Menu bar tag indicator
         Command::SetMenuBarStatus { mode } => {
             tracing::info!("Set menu bar status: {:?}", mode);

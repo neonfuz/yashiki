@@ -20,20 +20,20 @@ use core_foundation::runloop::{
     kCFRunLoopCommonModes, CFRunLoop, CFRunLoopTimer, CFRunLoopTimerContext, CFRunLoopTimerRef,
 };
 use core_foundation_sys::runloop::CFRunLoopTimerInvalidate;
-use yashiki_ipc::MouseResizeMode;
+use yashiki_ipc::{MouseModifier, MouseMoveMode, MouseResizeMode};
 
 use super::retile::{do_retile, do_retile_except};
 use super::RunLoopContext;
 use crate::core::mouse_resize::{
-    apply_gap_adjustments, cursor_grabs_moved_edge, is_resize, press_on_moved_edge, EdgeAdjustment,
-    GapFrame, ResizeSession,
+    apply_gap_adjustments, cursor_grabs_moved_edge, is_move, is_resize, point_in_rect,
+    press_on_moved_edge, DragKind, EdgeAdjustment, GapFrame, ResizeSession,
 };
 use crate::core::{Rect, State, WindowId};
 use crate::event::DraggedFrame;
 use crate::layout::LayoutEngineManager;
 use crate::macos::{
-    current_cursor_position, get_on_screen_windows, is_left_mouse_button_down, last_mouse_gesture,
-    mouse_button_watcher_running, DisplayId, DRAG_GESTURE_GRACE,
+    current_cursor_position, get_on_screen_windows, is_left_mouse_button_down, is_modifier_down,
+    last_mouse_gesture, mouse_button_watcher_running, DisplayId, DRAG_GESTURE_GRACE,
 };
 
 /// Minimum time the dragged window must stop changing (with the button up)
@@ -66,7 +66,7 @@ impl Drop for MouseResizeController {
 
 /// Handle a frame captured from a move/resize notification while the mouse was down.
 pub(super) fn on_drag_frame(ctx: &RunLoopContext, pid: i32, drag: DraggedFrame) {
-    if ctx.state.borrow().config.mouse_resize_mode != MouseResizeMode::Enabled {
+    if !any_drag_enabled(&ctx.state.borrow()) {
         return;
     }
 
@@ -87,7 +87,8 @@ pub(super) fn on_drag_frame(ctx: &RunLoopContext, pid: i32, drag: DraggedFrame) 
         return;
     };
     tracing::info!(
-        "Mouse resize started: window {} on display {} (tile {:?}, at press {:?} -> {:?})",
+        "Mouse {:?} started: window {} on display {} (tile {:?}, at press {:?} -> {:?})",
+        session.kind,
         session.window_id,
         session.display_id,
         session.baseline,
@@ -137,8 +138,31 @@ fn try_start_session(
         .and_then(|g| g.frame_at_press(window.id))
         .map(|b| Rect::from_bounds(&b))
         .unwrap_or(window.frame);
-    // A title-bar drag only moves the window; leave that alone.
-    if !is_resize(&start, &drag.frame) {
+    let config = &state.config;
+    let kind = if is_resize(&start, &drag.frame) {
+        if config.mouse_resize_mode != MouseResizeMode::Enabled {
+            return None;
+        }
+        // A held button isn't enough: apps also resize themselves (e.g. a browser
+        // adjusting its height) while the user clicks somewhere else. Only count
+        // it when the user pressed on an edge that actually moved.
+        if !user_grabbed_moved_edge(window.id, &start, &drag.frame, last_used_press) {
+            return None;
+        }
+        DragKind::Resize
+    } else if config.mouse_move_mode == MouseMoveMode::Enabled && is_move(&start, &drag.frame) {
+        // A plain title-bar drag stays a plain move; only a drag started with the
+        // modifier held moves the whole layout.
+        if !user_started_layout_move(
+            window.id,
+            &start,
+            config.mouse_move_modifier,
+            last_used_press,
+        ) {
+            return None;
+        }
+        DragKind::Move
+    } else {
         tracing::debug!(
             "Mouse resize: window {} moved, not resized ({:?} -> {:?}); ignoring",
             window.id,
@@ -146,15 +170,10 @@ fn try_start_session(
             drag.frame
         );
         return None;
-    }
-    // A held button isn't enough: apps also resize themselves (e.g. a browser
-    // adjusting its height) while the user clicks somewhere else. Only count it
-    // when the user pressed on an edge that actually moved.
-    if !user_grabbed_moved_edge(window.id, &start, &drag.frame, last_used_press) {
-        return None;
-    }
+    };
     let display = state.displays.get(&display_id)?;
     Some(ResizeSession {
+        kind,
         window_id: window.id,
         display_id,
         baseline: window.frame,
@@ -170,6 +189,54 @@ fn try_start_session(
         started_at: Instant::now(),
         last_change: Instant::now(),
     })
+}
+
+fn any_drag_enabled(state: &State) -> bool {
+    state.config.mouse_resize_mode == MouseResizeMode::Enabled
+        || state.config.mouse_move_mode == MouseMoveMode::Enabled
+}
+
+fn kind_enabled(state: &State, kind: DragKind) -> bool {
+    match kind {
+        DragKind::Resize => state.config.mouse_resize_mode == MouseResizeMode::Enabled,
+        DragKind::Move => state.config.mouse_move_mode == MouseMoveMode::Enabled,
+    }
+}
+
+/// Did the user start this drag inside the window with the move modifier held?
+fn user_started_layout_move(
+    window_id: WindowId,
+    start: &Rect,
+    modifier: MouseModifier,
+    last_used_press: Option<Instant>,
+) -> bool {
+    if mouse_button_watcher_running() {
+        let Some(gesture) = last_mouse_gesture() else {
+            return false;
+        };
+        if last_used_press == Some(gesture.down_time) || !gesture.is_recent(DRAG_GESTURE_GRACE) {
+            return false;
+        }
+        if !gesture.had_modifier(modifier) {
+            tracing::debug!(
+                "Mouse move: window {} moved without {:?} held; ignoring",
+                window_id,
+                modifier
+            );
+            return false;
+        }
+        let inside = point_in_rect(start, gesture.down_at);
+        if !inside {
+            tracing::debug!(
+                "Mouse move: window {} moved but press at {:?} was outside it; ignoring",
+                window_id,
+                gesture.down_at
+            );
+        }
+        return inside;
+    }
+    // No recorded press: fall back to the live modifier state.
+    is_modifier_down(modifier)
 }
 
 /// Did the user press on the edge that moved? Uses the recorded mouse-down location
@@ -257,11 +324,14 @@ extern "C" fn timer_callback(_timer: CFRunLoopTimerRef, info: *mut c_void) {
 
 /// Periodic work while a drag is active.
 fn tick(ctx: &RunLoopContext) {
+    let Some(kind) = ctx.mouse_resize.borrow().session.as_ref().map(|s| s.kind) else {
+        return;
+    };
     let (enabled, interval_ms) = {
-        let config = &ctx.state.borrow().config;
+        let state = ctx.state.borrow();
         (
-            config.mouse_resize_mode == MouseResizeMode::Enabled,
-            config.mouse_resize_interval_ms,
+            kind_enabled(&state, kind),
+            state.config.mouse_resize_interval_ms,
         )
     };
     if !enabled {
@@ -320,7 +390,8 @@ pub(super) fn finish(ctx: &RunLoopContext) {
         session.update(frame);
     }
     tracing::info!(
-        "Mouse resize finished: window {} after {}ms ({:?} -> {:?})",
+        "Mouse {:?} finished: window {} after {}ms ({:?} -> {:?})",
+        session.kind,
         session.window_id,
         session.started_at.elapsed().as_millis(),
         session.baseline,

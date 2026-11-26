@@ -109,6 +109,8 @@ fn space_gate(cmd: &Command) -> Option<SpaceGate<'_>> {
         | Command::GetAutoRaise
         | Command::SetMouseResize { .. }
         | Command::GetMouseResize
+        | Command::SetMouseMove { .. }
+        | Command::GetMouseMove
         | Command::SetMenuBarStatus { .. }
         | Command::GetMenuBarStatus
         | Command::SetOuterGap { .. }
