@@ -124,6 +124,12 @@ fn edges(r: &Rect) -> Edges {
 /// Work out which edges moved between `baseline` and `current` and what each
 /// should change. `display_frame` and `gap` describe the layout area at the
 /// start of the drag.
+///
+/// Changing an outer gap resizes the whole layout area, which would make the
+/// layout engine shift interior edges (e.g. tatami keeps the main *ratio*, so a
+/// wider left gap drags the divider along). To keep only the grabbed edge moving,
+/// an outer-gap drag also pins the window's opposite edge, if it is interior, at
+/// its starting screen position via a `Layout` adjustment.
 pub fn compute_adjustments(
     baseline: &Rect,
     current: &Rect,
@@ -134,76 +140,96 @@ pub fn compute_adjustments(
     let c = edges(current);
     let d = edges(display_frame);
 
-    // Boundary of the area the layout engine tiles into.
-    let area = Edges {
-        left: d.left + gap.left as i32,
-        right: d.right - gap.right as i32,
-        top: d.top + gap.top as i32,
-        bottom: d.bottom - gap.bottom as i32,
-    };
+    // Boundary of the area the layout engine tiled into at the start of the drag.
+    let area = area_edges(&d, gap);
 
     let near = |a: i32, b: i32| (a - b).abs() <= BOUNDARY_TOLERANCE;
     let moved = |a: i32, b: i32| (a - b).abs() >= MOVE_THRESHOLD;
     // Gap size measured from the display edge, never negative.
     let gap_value = |v: i32| v.max(0) as u32;
 
-    let mut out = Vec::new();
+    // (edge, baseline, current, on outer boundary, gap value if it were a gap edge)
+    let sides = [
+        (
+            Edge::Left,
+            b.left,
+            c.left,
+            near(b.left, area.left),
+            gap_value(c.left - d.left),
+        ),
+        (
+            Edge::Right,
+            b.right,
+            c.right,
+            near(b.right, area.right),
+            gap_value(d.right - c.right),
+        ),
+        (
+            Edge::Top,
+            b.top,
+            c.top,
+            near(b.top, area.top),
+            gap_value(c.top - d.top),
+        ),
+        (
+            Edge::Bottom,
+            b.bottom,
+            c.bottom,
+            near(b.bottom, area.bottom),
+            gap_value(d.bottom - c.bottom),
+        ),
+    ];
 
-    // Horizontal edges first, then vertical, so a corner drag produces a stable order.
-    if moved(c.left, b.left) {
-        out.push(if near(b.left, area.left) {
-            EdgeAdjustment::OuterGap {
-                edge: Edge::Left,
-                value: gap_value(c.left - d.left),
-            }
-        } else {
-            EdgeAdjustment::Layout {
-                edge: Edge::Left,
-                position: c.left - area.left,
-            }
-        });
-    }
-    if moved(c.right, b.right) {
-        out.push(if near(b.right, area.right) {
-            EdgeAdjustment::OuterGap {
-                edge: Edge::Right,
-                value: gap_value(d.right - c.right),
-            }
-        } else {
-            EdgeAdjustment::Layout {
-                edge: Edge::Right,
-                position: c.right - area.left,
-            }
-        });
-    }
-    if moved(c.top, b.top) {
-        out.push(if near(b.top, area.top) {
-            EdgeAdjustment::OuterGap {
-                edge: Edge::Top,
-                value: gap_value(c.top - d.top),
-            }
-        } else {
-            EdgeAdjustment::Layout {
-                edge: Edge::Top,
-                position: c.top - area.top,
-            }
-        });
-    }
-    if moved(c.bottom, b.bottom) {
-        out.push(if near(b.bottom, area.bottom) {
-            EdgeAdjustment::OuterGap {
-                edge: Edge::Bottom,
-                value: gap_value(d.bottom - c.bottom),
-            }
-        } else {
-            EdgeAdjustment::Layout {
-                edge: Edge::Bottom,
-                position: c.bottom - area.top,
-            }
-        });
-    }
+    // Gap edits first: layout positions are expressed relative to the new area.
+    let mut out: Vec<EdgeAdjustment> = sides
+        .iter()
+        .filter(|&&(_, base, cur, boundary, _)| boundary && moved(cur, base))
+        .map(|&(edge, _, _, _, value)| EdgeAdjustment::OuterGap { edge, value })
+        .collect();
+    let new_area = area_edges(&d, &apply_gap_adjustments(*gap, &out));
+    let to_layout = |edge: Edge, screen: i32| EdgeAdjustment::Layout {
+        edge,
+        position: match edge {
+            Edge::Left | Edge::Right => screen - new_area.left,
+            Edge::Top | Edge::Bottom => screen - new_area.top,
+        },
+    };
 
+    let mut layout = Vec::new();
+    for &(edge, base, cur, boundary, _) in &sides {
+        if boundary {
+            continue;
+        }
+        if moved(cur, base) {
+            // Interior edge the user dragged.
+            layout.push(to_layout(edge, cur));
+        } else if out.iter().any(|a| {
+            matches!(a, EdgeAdjustment::OuterGap { edge: gap_edge, .. } if opposite(*gap_edge) == edge)
+        }) {
+            // Interior edge opposite a dragged gap edge: hold it in place.
+            layout.push(to_layout(edge, base));
+        }
+    }
+    out.extend(layout);
     out
+}
+
+fn area_edges(display: &Edges, gap: &OuterGap) -> Edges {
+    Edges {
+        left: display.left + gap.left as i32,
+        right: display.right - gap.right as i32,
+        top: display.top + gap.top as i32,
+        bottom: display.bottom - gap.bottom as i32,
+    }
+}
+
+fn opposite(edge: Edge) -> Edge {
+    match edge {
+        Edge::Left => Edge::Right,
+        Edge::Right => Edge::Left,
+        Edge::Top => Edge::Bottom,
+        Edge::Bottom => Edge::Top,
+    }
 }
 
 /// Apply the outer-gap adjustments in `adjustments` on top of `base`.
@@ -283,10 +309,17 @@ mod tests {
         let c = rect(b.x + 30, b.y, b.width - 30, b.height);
         assert_eq!(
             compute_adjustments(&b, &c, &DISPLAY, &gap()),
-            vec![EdgeAdjustment::OuterGap {
-                edge: Edge::Left,
-                value: 40,
-            }]
+            vec![
+                EdgeAdjustment::OuterGap {
+                    edge: Edge::Left,
+                    value: 40,
+                },
+                // The divider (right edge, x=495) stays put; the area now starts at x=40.
+                EdgeAdjustment::Layout {
+                    edge: Edge::Right,
+                    position: 455,
+                },
+            ]
         );
     }
 
@@ -318,10 +351,16 @@ mod tests {
         let c = rect(-20, b.y, b.width + 30, b.height);
         assert_eq!(
             compute_adjustments(&b, &c, &DISPLAY, &gap()),
-            vec![EdgeAdjustment::OuterGap {
-                edge: Edge::Left,
-                value: 0,
-            }]
+            vec![
+                EdgeAdjustment::OuterGap {
+                    edge: Edge::Left,
+                    value: 0,
+                },
+                EdgeAdjustment::Layout {
+                    edge: Edge::Right,
+                    position: 495,
+                },
+            ]
         );
     }
 
@@ -347,15 +386,49 @@ mod tests {
         assert_eq!(
             compute_adjustments(&b, &c, &DISPLAY, &gap()),
             vec![
-                EdgeAdjustment::Layout {
-                    edge: Edge::Right,
-                    position: 535,
-                },
                 EdgeAdjustment::OuterGap {
                     edge: Edge::Bottom,
                     value: 50,
                 },
+                EdgeAdjustment::Layout {
+                    edge: Edge::Right,
+                    position: 535,
+                },
             ]
+        );
+    }
+
+    #[test]
+    fn stack_outer_edge_pins_divider() {
+        // Stack window on the right; drag its right edge 20pt inward.
+        let b = rect(505, 10, 485, 780);
+        let c = rect(505, 10, 465, 780);
+        assert_eq!(
+            compute_adjustments(&b, &c, &DISPLAY, &gap()),
+            vec![
+                EdgeAdjustment::OuterGap {
+                    edge: Edge::Right,
+                    value: 30,
+                },
+                // Left edge stays at x=505; left gap unchanged so the area starts at x=10.
+                EdgeAdjustment::Layout {
+                    edge: Edge::Left,
+                    position: 495,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn single_window_gap_drag_pins_nothing() {
+        let b = rect(10, 10, 980, 780);
+        let c = rect(40, 10, 950, 780);
+        assert_eq!(
+            compute_adjustments(&b, &c, &DISPLAY, &gap()),
+            vec![EdgeAdjustment::OuterGap {
+                edge: Edge::Left,
+                value: 40,
+            }]
         );
     }
 
