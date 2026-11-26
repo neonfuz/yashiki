@@ -28,6 +28,7 @@ mod command;
 mod dispatch;
 mod effects;
 mod focus;
+mod mouse_resize;
 mod retile;
 mod state_events;
 mod sync_helper;
@@ -35,7 +36,7 @@ mod sync_helper;
 use channels::{create_channels, run_async, IpcCommandWithResponse, MainChannels, SnapshotRequest};
 use dispatch::dispatch_command;
 use focus::{focus_visible_window_if_needed, notify_layout_focus, switch_tag_for_focused_window};
-use retile::{do_retile, do_retile_display};
+use retile::{do_retile, do_retile_display, do_retile_except};
 use state_events::{capture_event_state, emit_state_change_events};
 use sync_helper::{process_new_windows, sync_and_process_new_windows, sync_focused_and_process};
 
@@ -258,6 +259,7 @@ struct RunLoopContext {
     layout_engine_manager: RefCell<LayoutEngineManager>,
     hotkey_manager: RefCell<HotkeyManager>,
     mouse_tracker: RefCell<MouseTracker>,
+    mouse_resize: RefCell<mouse_resize::MouseResizeController>,
     window_system: MacOSWindowSystem,
     window_manipulator: MacOSWindowManipulator,
     ns_app: Retained<NSApplication>,
@@ -504,6 +506,7 @@ impl App {
             layout_engine_manager,
             hotkey_manager: RefCell::new(hotkey_manager),
             mouse_tracker: RefCell::new(mouse_tracker),
+            mouse_resize: RefCell::new(Default::default()),
             window_system,
             window_manipulator,
             ns_app: ns_app.clone(),
@@ -609,6 +612,16 @@ impl App {
                             tracker.stop();
                         }
                     }
+                }
+            }
+
+            // Sync drag-frame capture with mouse resize config
+            {
+                let enabled = ctx.state.borrow().config.mouse_resize_mode
+                    == yashiki_ipc::MouseResizeMode::Enabled;
+                macos::set_capture_drag_frames(enabled);
+                if !enabled {
+                    mouse_resize::finish(ctx);
                 }
             }
         }
@@ -1283,6 +1296,20 @@ impl App {
                     }
                 }
 
+                // Mouse resize looks at the window's laid-out frame, so it runs
+                // before handle_event syncs the live frame into state.
+                if let Event::WindowMoved {
+                    pid,
+                    drag: Some(drag),
+                }
+                | Event::WindowResized {
+                    pid,
+                    drag: Some(drag),
+                } = &event
+                {
+                    mouse_resize::on_drag_frame(ctx, *pid, *drag);
+                }
+
                 let (changed, new_window_ids, rehide_moves) = ctx
                     .state
                     .borrow_mut()
@@ -1492,11 +1519,21 @@ impl App {
             }
 
             if needs_retile {
-                do_retile(
-                    &ctx.state,
-                    &ctx.layout_engine_manager,
-                    &ctx.window_manipulator,
-                );
+                // Never reposition a window the user is in the middle of resizing.
+                let dragging = ctx.mouse_resize.borrow().active_window();
+                match dragging {
+                    Some(window_id) => do_retile_except(
+                        &ctx.state,
+                        &ctx.layout_engine_manager,
+                        &ctx.window_manipulator,
+                        window_id,
+                    ),
+                    None => do_retile(
+                        &ctx.state,
+                        &ctx.layout_engine_manager,
+                        &ctx.window_manipulator,
+                    ),
+                }
             }
         }
 

@@ -1,0 +1,308 @@
+//! Mouse resize controller: drives a drag of a tiled window edge.
+//!
+//! Lifecycle:
+//! 1. The AX observer reports a move/resize of a window while the left mouse button
+//!    is held ([`on_drag_frame`]). If the window is tiled and its size changed from
+//!    its laid-out frame, a [`ResizeSession`] starts along with a repeating timer.
+//! 2. Further frames update the session. Every `mouse_resize_interval_ms` the timer
+//!    applies the pending adjustments (outer gap / layout `drag-edge`) and retiles
+//!    every window except the one being dragged, so the native resize isn't fought.
+//! 3. When the button is released (polled on each tick, so a lost mouse-up can't
+//!    leave a drag stuck), the final frame is applied and everything is retiled.
+
+use std::cell::RefCell;
+use std::ffi::c_void;
+use std::time::Instant;
+
+use core_foundation::base::TCFType;
+use core_foundation::date::CFAbsoluteTimeGetCurrent;
+use core_foundation::runloop::{
+    kCFRunLoopCommonModes, CFRunLoop, CFRunLoopTimer, CFRunLoopTimerContext, CFRunLoopTimerRef,
+};
+use core_foundation_sys::runloop::CFRunLoopTimerInvalidate;
+use yashiki_ipc::MouseResizeMode;
+
+use super::retile::{do_retile, do_retile_except};
+use super::RunLoopContext;
+use crate::core::mouse_resize::{apply_gap_adjustments, is_resize, EdgeAdjustment, ResizeSession};
+use crate::core::{Rect, State, WindowId};
+use crate::event::DraggedFrame;
+use crate::layout::LayoutEngineManager;
+use crate::macos::{get_on_screen_windows, is_left_mouse_button_down, DisplayId};
+
+#[derive(Default)]
+pub(super) struct MouseResizeController {
+    session: Option<ResizeSession>,
+    timer: Option<CFRunLoopTimer>,
+}
+
+impl MouseResizeController {
+    /// The window currently being dragged, if any.
+    pub(super) fn active_window(&self) -> Option<WindowId> {
+        self.session.as_ref().map(|s| s.window_id)
+    }
+}
+
+impl Drop for MouseResizeController {
+    fn drop(&mut self) {
+        if let Some(timer) = self.timer.take() {
+            invalidate(&timer);
+        }
+    }
+}
+
+/// Handle a frame captured from a move/resize notification while the mouse was down.
+pub(super) fn on_drag_frame(ctx: &RunLoopContext, pid: i32, drag: DraggedFrame) {
+    if ctx.state.borrow().config.mouse_resize_mode != MouseResizeMode::Enabled {
+        return;
+    }
+
+    {
+        let mut controller = ctx.mouse_resize.borrow_mut();
+        if let Some(session) = controller.session.as_mut() {
+            // Only the window that started the drag matters. Other windows report
+            // moves too, because live retiles reposition them.
+            if session.window_id == drag.window_id {
+                session.update(drag.frame);
+            }
+            return;
+        }
+    }
+
+    let Some(session) = try_start_session(&ctx.state.borrow(), pid, drag) else {
+        return;
+    };
+    tracing::info!(
+        "Mouse resize started: window {} on display {} ({:?} -> {:?})",
+        session.window_id,
+        session.display_id,
+        session.baseline,
+        session.latest
+    );
+    let interval_ms = ctx.state.borrow().config.mouse_resize_interval_ms;
+    let timer = start_timer(ctx, interval_ms);
+    crate::macos::set_active_drag_window(Some(session.window_id));
+    let mut controller = ctx.mouse_resize.borrow_mut();
+    controller.session = Some(session);
+    controller.timer = Some(timer);
+}
+
+/// Decide whether this frame is the start of a user resize of a tiled window.
+fn try_start_session(state: &State, pid: i32, drag: DraggedFrame) -> Option<ResizeSession> {
+    let window = state.windows.get(&drag.window_id)?;
+    if window.pid != pid {
+        return None;
+    }
+    // Yashiki itself just moved this window: the notification is our own write.
+    if state.should_suppress_frame_write(window.id) {
+        return None;
+    }
+    let display_id = window.display_id;
+    if state.is_on_fullscreen_space(display_id) {
+        return None;
+    }
+    // Only tiled windows that are currently laid out (not floating/fullscreen/hidden).
+    if !state
+        .visible_windows_on_display(display_id)
+        .iter()
+        .any(|w| w.id == window.id)
+    {
+        return None;
+    }
+    // A title-bar drag only moves the window; leave that alone.
+    if !is_resize(&window.frame, &drag.frame) {
+        return None;
+    }
+    let display = state.displays.get(&display_id)?;
+    Some(ResizeSession {
+        window_id: window.id,
+        display_id,
+        baseline: window.frame,
+        display_frame: display.frame,
+        baseline_gap: state.config.outer_gap,
+        layout_name: state.current_layout_for_display(display_id).to_string(),
+        latest: drag.frame,
+        dirty: true,
+        started_at: Instant::now(),
+    })
+}
+
+fn invalidate(timer: &CFRunLoopTimer) {
+    unsafe { CFRunLoopTimerInvalidate(timer.as_concrete_TypeRef()) };
+}
+
+fn start_timer(ctx: &RunLoopContext, interval_ms: u64) -> CFRunLoopTimer {
+    let interval = (interval_ms.max(1) as f64) / 1000.0;
+    let mut context = CFRunLoopTimerContext {
+        version: 0,
+        info: ctx as *const RunLoopContext as *mut c_void,
+        retain: None,
+        release: None,
+        copyDescription: None,
+    };
+    let timer = CFRunLoopTimer::new(
+        unsafe { CFAbsoluteTimeGetCurrent() } + interval,
+        interval,
+        0,
+        0,
+        timer_callback,
+        &mut context,
+    );
+    CFRunLoop::get_current().add_timer(&timer, unsafe { kCFRunLoopCommonModes });
+    timer
+}
+
+extern "C" fn timer_callback(_timer: CFRunLoopTimerRef, info: *mut c_void) {
+    let ctx = unsafe { &*(info as *const RunLoopContext) };
+    tick(ctx);
+}
+
+/// Periodic work while a drag is active.
+fn tick(ctx: &RunLoopContext) {
+    let enabled = ctx.state.borrow().config.mouse_resize_mode == MouseResizeMode::Enabled;
+    if !enabled || !is_left_mouse_button_down() {
+        finish(ctx);
+        return;
+    }
+
+    let session = {
+        let mut controller = ctx.mouse_resize.borrow_mut();
+        let Some(session) = controller.session.as_mut() else {
+            return;
+        };
+        if !session.dirty {
+            return;
+        }
+        session.dirty = false;
+        session.clone()
+    };
+
+    apply_adjustments(&ctx.state, &ctx.layout_engine_manager, &session);
+    do_retile_except(
+        &ctx.state,
+        &ctx.layout_engine_manager,
+        &ctx.window_manipulator,
+        session.window_id,
+    );
+}
+
+/// End the active drag (if any): apply its final frame and retile everything,
+/// including the dragged window, which snaps into its computed slot.
+pub(super) fn finish(ctx: &RunLoopContext) {
+    let (session, timer) = {
+        let mut controller = ctx.mouse_resize.borrow_mut();
+        (controller.session.take(), controller.timer.take())
+    };
+    if let Some(timer) = timer {
+        invalidate(&timer);
+    }
+    let Some(mut session) = session else {
+        return;
+    };
+    crate::macos::set_active_drag_window(None);
+
+    // Notifications after mouse-up carry no frame, so read where the window ended up.
+    if let Some(frame) = current_frame(session.window_id) {
+        session.update(frame);
+    }
+    tracing::info!(
+        "Mouse resize finished: window {} after {}ms ({:?} -> {:?})",
+        session.window_id,
+        session.started_at.elapsed().as_millis(),
+        session.baseline,
+        session.latest
+    );
+
+    // A window that closed mid-drag has nothing left to apply.
+    if ctx.state.borrow().windows.contains_key(&session.window_id) {
+        apply_adjustments(&ctx.state, &ctx.layout_engine_manager, &session);
+    }
+    do_retile(
+        &ctx.state,
+        &ctx.layout_engine_manager,
+        &ctx.window_manipulator,
+    );
+}
+
+fn current_frame(window_id: WindowId) -> Option<Rect> {
+    get_on_screen_windows()
+        .into_iter()
+        .find(|w| w.window_id == window_id)
+        .map(|w| Rect::from_bounds(&w.bounds))
+}
+
+/// Push the session's adjustments into state (outer gap) and the layout engine.
+fn apply_adjustments(
+    state: &RefCell<State>,
+    layout_engine_manager: &RefCell<LayoutEngineManager>,
+    session: &ResizeSession,
+) {
+    let adjustments = session.adjustments();
+
+    // Gap sides are recomputed from the drag's starting gap every time, so dragging
+    // an edge back to where it started restores the original value.
+    let new_gap = apply_gap_adjustments(session.baseline_gap, &adjustments);
+    {
+        let mut state = state.borrow_mut();
+        if state.config.outer_gap != new_gap {
+            tracing::debug!("Mouse resize: outer gap {}", new_gap);
+            state.config.outer_gap = new_gap;
+        }
+    }
+
+    let layout_edges: Vec<_> = adjustments
+        .iter()
+        .filter_map(|a| match *a {
+            EdgeAdjustment::Layout { edge, position } => Some((edge, position)),
+            EdgeAdjustment::OuterGap { .. } => None,
+        })
+        .collect();
+    if layout_edges.is_empty() {
+        return;
+    }
+
+    let mut manager = layout_engine_manager.borrow_mut();
+    // `drag-edge` positions refer to the engine's most recent layout. One engine
+    // process can serve several displays, so lay out this window's display first.
+    if let Some((width, height, window_ids)) =
+        layout_request_for_display(&state.borrow(), session.display_id)
+    {
+        if let Err(e) = manager.request_layout(&session.layout_name, width, height, &window_ids) {
+            tracing::warn!("Mouse resize: layout request failed: {}", e);
+            return;
+        }
+    }
+    for (edge, position) in layout_edges {
+        let args = [
+            session.window_id.to_string(),
+            edge.as_str().to_string(),
+            position.to_string(),
+        ];
+        if let Err(e) = manager.send_command(&session.layout_name, "drag-edge", &args) {
+            // Expected for edges the layout doesn't model; they snap back on release.
+            tracing::debug!("Mouse resize: drag-edge {:?} not applied: {}", args, e);
+        }
+    }
+}
+
+/// Same inputs a retile would send for `display_id`: usable size and tiled windows.
+fn layout_request_for_display(
+    state: &State,
+    display_id: DisplayId,
+) -> Option<(u32, u32, Vec<u32>)> {
+    let display = state.displays.get(&display_id)?;
+    let gap = state.config.outer_gap;
+    let window_ids: Vec<u32> = state
+        .visible_windows_on_display(display_id)
+        .iter()
+        .map(|w| w.id)
+        .collect();
+    if window_ids.is_empty() {
+        return None;
+    }
+    Some((
+        display.frame.width.saturating_sub(gap.horizontal()),
+        display.frame.height.saturating_sub(gap.vertical()),
+        window_ids,
+    ))
+}

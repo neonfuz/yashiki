@@ -77,6 +77,8 @@ extern "C" {
     ) -> AXError;
     fn AXObserverGetRunLoopSource(observer: AXObserverRef) -> *mut c_void;
 
+    fn AXUIElementSetMessagingTimeout(element: AXUIElementRef, timeout_seconds: f32) -> AXError;
+
     // Private API to get CGWindowID from AXUIElement
     fn _AXUIElementGetWindow(element: AXUIElementRef, window_id: *mut u32) -> AXError;
 
@@ -161,6 +163,13 @@ impl AXUIElement {
             Ok(pid)
         } else {
             Err(err)
+        }
+    }
+
+    /// Limit how long AX calls on this element wait for the app (0 restores the default).
+    pub fn set_messaging_timeout(&self, seconds: f32) {
+        unsafe {
+            AXUIElementSetMessagingTimeout(self.as_concrete_TypeRef(), seconds);
         }
     }
 

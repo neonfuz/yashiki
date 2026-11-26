@@ -692,8 +692,8 @@ impl State {
             Event::WindowCreated { pid } | Event::WindowDestroyed { pid } => {
                 self.sync_pid(ws, *pid)
             }
-            Event::WindowMoved { pid }
-            | Event::WindowResized { pid }
+            Event::WindowMoved { pid, .. }
+            | Event::WindowResized { pid, .. }
             | Event::WindowMiniaturized { pid }
             | Event::WindowDeminiaturized { pid } => {
                 let (changed, _, rehide_moves) = self.sync_pid(ws, *pid);

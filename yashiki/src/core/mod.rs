@@ -1,5 +1,6 @@
 mod config;
 mod display;
+pub mod mouse_resize;
 mod rules_engine;
 mod state;
 mod tag;

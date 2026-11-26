@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::Arc;
 
@@ -11,11 +11,62 @@ use core_foundation::runloop::{
 };
 use core_foundation::string::{CFString, CFStringRef};
 
-use crate::event::Event;
+use crate::core::Rect;
+use crate::event::{DraggedFrame, Event};
 use crate::macos::accessibility::{
     notification, AXObserver, AXObserverRef, AXUIElement, AXUIElementRef,
 };
 use crate::macos::display::get_on_screen_windows;
+use crate::macos::is_left_mouse_button_down;
+
+/// Whether move/resize notifications should capture the live window frame while
+/// the mouse button is held. Mirrors `config.mouse_resize_mode` so the AX
+/// callback avoids extra AX round-trips when the feature is off.
+static CAPTURE_DRAG_FRAMES: AtomicBool = AtomicBool::new(false);
+
+/// Window currently being mouse-resized (0 = none). While set, only this window's
+/// frame is captured; the other windows moved by live retiles are skipped.
+static ACTIVE_DRAG_WINDOW: AtomicU32 = AtomicU32::new(0);
+
+/// Cap on each AX read made from the observer callback during a drag, so an app
+/// that is slow to answer mid live-resize can't stall the main thread.
+const DRAG_FRAME_AX_TIMEOUT_SECS: f32 = 0.1;
+
+pub fn set_capture_drag_frames(enabled: bool) {
+    CAPTURE_DRAG_FRAMES.store(enabled, Ordering::Relaxed);
+}
+
+pub fn set_active_drag_window(window_id: Option<u32>) {
+    ACTIVE_DRAG_WINDOW.store(window_id.unwrap_or(0), Ordering::Relaxed);
+}
+
+/// Read the window ID and frame of `element` if the user is currently dragging.
+fn capture_drag_frame(element: AXUIElementRef) -> Option<DraggedFrame> {
+    if !CAPTURE_DRAG_FRAMES.load(Ordering::Relaxed) || !is_left_mouse_button_down() {
+        return None;
+    }
+    if element.is_null() {
+        return None;
+    }
+    let element = unsafe { AXUIElement::wrap_under_get_rule(element) };
+    element.set_messaging_timeout(DRAG_FRAME_AX_TIMEOUT_SECS);
+    let window_id = element.window_id()?;
+    let active = ACTIVE_DRAG_WINDOW.load(Ordering::Relaxed);
+    if active != 0 && active != window_id {
+        return None;
+    }
+    let pos = element.position().ok()?;
+    let size = element.size().ok()?;
+    Some(DraggedFrame {
+        window_id,
+        frame: Rect {
+            x: pos.x.round() as i32,
+            y: pos.y.round() as i32,
+            width: size.width.max(0.0).round() as u32,
+            height: size.height.max(0.0).round() as u32,
+        },
+    })
+}
 
 pub struct ObserverManager {
     observers: HashMap<i32, (AXObserver, *mut c_void)>,
@@ -144,7 +195,7 @@ impl ObserverManager {
 
 extern "C" fn observer_callback(
     _observer: AXObserverRef,
-    _element: AXUIElementRef,
+    element: AXUIElementRef,
     notification: CFStringRef,
     refcon: *mut c_void,
 ) {
@@ -160,8 +211,14 @@ extern "C" fn observer_callback(
         notification::WINDOW_CREATED => Some(Event::WindowCreated { pid: context.pid }),
         notification::UI_ELEMENT_DESTROYED => Some(Event::WindowDestroyed { pid: context.pid }),
         notification::FOCUSED_WINDOW_CHANGED => Some(Event::FocusedWindowChanged),
-        notification::WINDOW_MOVED => Some(Event::WindowMoved { pid: context.pid }),
-        notification::WINDOW_RESIZED => Some(Event::WindowResized { pid: context.pid }),
+        notification::WINDOW_MOVED => Some(Event::WindowMoved {
+            pid: context.pid,
+            drag: capture_drag_frame(element),
+        }),
+        notification::WINDOW_RESIZED => Some(Event::WindowResized {
+            pid: context.pid,
+            drag: capture_drag_frame(element),
+        }),
         notification::WINDOW_MINIATURIZED => Some(Event::WindowMiniaturized { pid: context.pid }),
         notification::WINDOW_DEMINIATURIZED => {
             Some(Event::WindowDeminiaturized { pid: context.pid })

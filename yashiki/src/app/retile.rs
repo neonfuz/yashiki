@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use crate::core::State;
+use crate::core::{State, WindowId};
 use crate::layout::LayoutEngineManager;
 use crate::macos::DisplayId;
 use crate::platform::WindowManipulator;
@@ -14,7 +14,28 @@ pub fn do_retile<M: WindowManipulator>(
     let display_ids: Vec<_> = state.borrow().displays.keys().copied().collect();
 
     for display_id in display_ids {
-        retile_single_display(state, layout_engine_manager, manipulator, display_id);
+        retile_single_display(state, layout_engine_manager, manipulator, display_id, None);
+    }
+}
+
+/// Retile every display but leave `skip` where it is. Used for live retiles during
+/// a mouse resize: setting the frame of the window the user is dragging would fight
+/// the app's own resize loop.
+pub fn do_retile_except<M: WindowManipulator>(
+    state: &RefCell<State>,
+    layout_engine_manager: &RefCell<LayoutEngineManager>,
+    manipulator: &M,
+    skip: WindowId,
+) {
+    let display_ids: Vec<_> = state.borrow().displays.keys().copied().collect();
+    for display_id in display_ids {
+        retile_single_display(
+            state,
+            layout_engine_manager,
+            manipulator,
+            display_id,
+            Some(skip),
+        );
     }
 }
 
@@ -27,7 +48,7 @@ pub fn do_retile_display<M: WindowManipulator>(
     if !state.borrow().displays.contains_key(&display_id) {
         return;
     }
-    retile_single_display(state, layout_engine_manager, manipulator, display_id);
+    retile_single_display(state, layout_engine_manager, manipulator, display_id, None);
 }
 
 fn retile_single_display<M: WindowManipulator>(
@@ -35,6 +56,7 @@ fn retile_single_display<M: WindowManipulator>(
     layout_engine_manager: &RefCell<LayoutEngineManager>,
     manipulator: &M,
     display_id: DisplayId,
+    skip: Option<WindowId>,
 ) {
     if state.borrow().is_on_fullscreen_space(display_id) {
         tracing::debug!(
@@ -142,6 +164,7 @@ fn retile_single_display<M: WindowManipulator>(
             // Add outer gap offset to geometries before applying
             let adjusted_geometries: Vec<_> = geometries
                 .into_iter()
+                .filter(|g| Some(g.id) != skip)
                 .map(|mut g| {
                     g.x += outer_gap.left as i32;
                     g.y += outer_gap.top as i32;
