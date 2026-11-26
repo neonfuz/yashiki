@@ -5,7 +5,8 @@ use core_graphics::geometry::{CGPoint, CGSize};
 use crate::core::{Rect, WindowMove};
 use crate::macos::space::SpacePresence;
 use crate::macos::{
-    activate_application, get_frontmost_app_pid, AXUIElement, DisplayId, DisplayInfo, WindowInfo,
+    activate_application, get_frontmost_app_pid, AXUIElement, DisplayId, DisplayInfo,
+    EnhancedUiSuppressor, WindowInfo,
 };
 use yashiki_ipc::{ButtonInfo, ExtendedWindowAttributes, WindowGeometry};
 
@@ -192,6 +193,7 @@ impl WindowManipulator for MacOSWindowManipulator {
 
         for (pid, pid_moves) in by_pid {
             let app = AXUIElement::application(pid);
+            let _no_animation = EnhancedUiSuppressor::new(&app);
             let ax_windows = match app.windows() {
                 Ok(w) => w,
                 Err(e) => {
@@ -265,6 +267,7 @@ impl WindowManipulator for MacOSWindowManipulator {
 
         for (pid, windows) in by_pid {
             let app = AXUIElement::application(pid);
+            let _no_animation = EnhancedUiSuppressor::new(&app);
             let ax_windows = match app.windows() {
                 Ok(w) => w,
                 Err(e) => {
@@ -463,6 +466,7 @@ impl WindowManipulator for MacOSWindowManipulator {
 
     fn move_window_to_position(&self, window_id: u32, pid: i32, x: i32, y: i32) {
         let app = AXUIElement::application(pid);
+        let _no_animation = EnhancedUiSuppressor::new(&app);
         let ax_windows = match app.windows() {
             Ok(w) => w,
             Err(e) => {
@@ -500,6 +504,7 @@ impl WindowManipulator for MacOSWindowManipulator {
 
     fn set_window_dimensions(&self, window_id: u32, pid: i32, width: u32, height: u32) {
         let app = AXUIElement::application(pid);
+        let _no_animation = EnhancedUiSuppressor::new(&app);
         let ax_windows = match app.windows() {
             Ok(w) => w,
             Err(e) => {
@@ -537,6 +542,7 @@ impl WindowManipulator for MacOSWindowManipulator {
 
     fn set_window_frame(&self, window_id: u32, pid: i32, x: i32, y: i32, width: u32, height: u32) {
         let app = AXUIElement::application(pid);
+        let _no_animation = EnhancedUiSuppressor::new(&app);
         let ax_windows = match app.windows() {
             Ok(w) => w,
             Err(e) => {

@@ -102,6 +102,7 @@ mod attr {
     pub const TITLE: &str = "AXTitle";
     pub const POSITION: &str = "AXPosition";
     pub const SIZE: &str = "AXSize";
+    pub const ENHANCED_USER_INTERFACE: &str = "AXEnhancedUserInterface";
     pub const MINIMIZED: &str = "AXMinimized";
     pub const MAIN: &str = "AXMain";
     pub const FRONTMOST: &str = "AXFrontmost";
@@ -314,6 +315,27 @@ impl AXUIElement {
             CFBoolean::false_value()
         };
         self.set_attribute(attr::MINIMIZED, value.as_CFTypeRef())
+    }
+
+    /// `AXEnhancedUserInterface` on an application element. `None` if unsupported.
+    pub fn enhanced_user_interface(&self) -> Option<bool> {
+        let value = self.get_attribute(attr::ENHANCED_USER_INTERFACE).ok()?;
+        let ty = unsafe { CFGetTypeID(value as *const c_void) };
+        if ty != unsafe { core_foundation::boolean::CFBooleanGetTypeID() } {
+            unsafe { core_foundation::base::CFRelease(value as *const _) };
+            return None;
+        }
+        let cf = unsafe { CFBoolean::wrap_under_create_rule(value as *const _) };
+        Some(cf.into())
+    }
+
+    pub fn set_enhanced_user_interface(&self, enabled: bool) -> Result<(), AXError> {
+        let value = if enabled {
+            CFBoolean::true_value()
+        } else {
+            CFBoolean::false_value()
+        };
+        self.set_attribute(attr::ENHANCED_USER_INTERFACE, value.as_CFTypeRef())
     }
 
     pub fn set_main(&self, value: bool) -> Result<(), AXError> {
@@ -584,6 +606,40 @@ pub fn get_focused_window() -> Result<AXUIElement, AXError> {
         Err(e) => {
             tracing::error!("focused_window failed: {}", e);
             Err(e)
+        }
+    }
+}
+
+/// Turns off `AXEnhancedUserInterface` on an application for as long as the guard
+/// lives, restoring it on drop.
+///
+/// While that attribute is on (assistive tools such as Grammarly or other window
+/// managers often leave it on), AppKit animates every frame change made through
+/// the Accessibility API, so tiled windows visibly glide into place, e.g. sliding
+/// in from the hide corner on a tag switch. Wrap window moves in this guard.
+pub struct EnhancedUiSuppressor<'a> {
+    app: &'a AXUIElement,
+    restore: bool,
+}
+
+impl<'a> EnhancedUiSuppressor<'a> {
+    pub fn new(app: &'a AXUIElement) -> Self {
+        let restore = app.enhanced_user_interface() == Some(true)
+            && app.set_enhanced_user_interface(false).is_ok();
+        if restore {
+            tracing::debug!(
+                "Temporarily disabled AXEnhancedUserInterface for pid {:?} to avoid move animation",
+                app.pid().ok()
+            );
+        }
+        Self { app, restore }
+    }
+}
+
+impl Drop for EnhancedUiSuppressor<'_> {
+    fn drop(&mut self) {
+        if self.restore {
+            let _ = self.app.set_enhanced_user_interface(true);
         }
     }
 }
