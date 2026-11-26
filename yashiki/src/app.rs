@@ -620,7 +620,9 @@ impl App {
                 let enabled = ctx.state.borrow().config.mouse_resize_mode
                     == yashiki_ipc::MouseResizeMode::Enabled;
                 macos::set_capture_drag_frames(enabled);
-                if !enabled {
+                if enabled {
+                    macos::start_mouse_button_watcher();
+                } else {
                     mouse_resize::finish(ctx);
                 }
             }

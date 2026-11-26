@@ -17,7 +17,7 @@ use crate::macos::accessibility::{
     notification, AXObserver, AXObserverRef, AXUIElement, AXUIElementRef,
 };
 use crate::macos::display::get_on_screen_windows;
-use crate::macos::is_left_mouse_button_down;
+use crate::macos::{is_left_mouse_button_down, last_mouse_gesture, DRAG_GESTURE_GRACE};
 
 /// Whether move/resize notifications should capture the live window frame while
 /// the mouse button is held. Mirrors `config.mouse_resize_mode` so the AX
@@ -30,7 +30,9 @@ static ACTIVE_DRAG_WINDOW: AtomicU32 = AtomicU32::new(0);
 
 /// Cap on each AX read made from the observer callback during a drag, so an app
 /// that is slow to answer mid live-resize can't stall the main thread.
-const DRAG_FRAME_AX_TIMEOUT_SECS: f32 = 0.1;
+/// Only applies while a press is held or was just released, so a busy app can be
+/// given time without slowing anything down the rest of the time.
+const DRAG_FRAME_AX_TIMEOUT_SECS: f32 = 0.3;
 
 pub fn set_capture_drag_frames(enabled: bool) {
     CAPTURE_DRAG_FRAMES.store(enabled, Ordering::Relaxed);
@@ -42,7 +44,9 @@ pub fn set_active_drag_window(window_id: Option<u32>) {
 
 /// Read the window ID and frame of `element` if the user is currently dragging.
 ///
-/// Outside a drag this requires the left button to be down. Once a drag is active,
+/// Outside a drag this requires a left-button press that is still held or was
+/// released only moments ago (the notification may be handled late under load),
+/// falling back to polling the button if the watcher isn't running. Once a drag is active,
 /// frames for the dragged window are captured regardless of the button state: some
 /// apps report the button as released while the user is still resizing, and the
 /// controller decides when the drag is over.
@@ -51,8 +55,11 @@ fn capture_drag_frame(element: AXUIElementRef) -> Option<DraggedFrame> {
         return None;
     }
     let active = ACTIVE_DRAG_WINDOW.load(Ordering::Relaxed);
-    if active == 0 && !is_left_mouse_button_down() {
-        return None;
+    if active == 0 {
+        let recent_press = last_mouse_gesture().is_some_and(|g| g.is_recent(DRAG_GESTURE_GRACE));
+        if !recent_press && !is_left_mouse_button_down() {
+            return None;
+        }
     }
     let element = unsafe { AXUIElement::wrap_under_get_rule(element) };
     element.set_messaging_timeout(DRAG_FRAME_AX_TIMEOUT_SECS);

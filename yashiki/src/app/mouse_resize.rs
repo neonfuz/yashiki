@@ -25,13 +25,15 @@ use yashiki_ipc::MouseResizeMode;
 use super::retile::{do_retile, do_retile_except};
 use super::RunLoopContext;
 use crate::core::mouse_resize::{
-    apply_gap_adjustments, cursor_grabs_moved_edge, is_resize, EdgeAdjustment, ResizeSession,
+    apply_gap_adjustments, cursor_grabs_moved_edge, is_resize, press_on_moved_edge, EdgeAdjustment,
+    ResizeSession,
 };
 use crate::core::{Rect, State, WindowId};
 use crate::event::DraggedFrame;
 use crate::layout::LayoutEngineManager;
 use crate::macos::{
-    current_cursor_position, get_on_screen_windows, is_left_mouse_button_down, DisplayId,
+    current_cursor_position, get_on_screen_windows, is_left_mouse_button_down, last_mouse_gesture,
+    mouse_button_watcher_running, DisplayId, DRAG_GESTURE_GRACE,
 };
 
 /// Minimum time the dragged window must stop changing (with the button up)
@@ -42,6 +44,9 @@ const MIN_SETTLE_MS: u64 = 150;
 pub(super) struct MouseResizeController {
     session: Option<ResizeSession>,
     timer: Option<CFRunLoopTimer>,
+    /// Mouse-down time of the press that started the last drag. A press starts at
+    /// most one drag, so late notifications after release can't start another.
+    last_used_press: Option<Instant>,
 }
 
 impl MouseResizeController {
@@ -77,7 +82,8 @@ pub(super) fn on_drag_frame(ctx: &RunLoopContext, pid: i32, drag: DraggedFrame) 
         }
     }
 
-    let Some(session) = try_start_session(&ctx.state.borrow(), pid, drag) else {
+    let last_used_press = ctx.mouse_resize.borrow().last_used_press;
+    let Some(session) = try_start_session(&ctx.state.borrow(), pid, drag, last_used_press) else {
         return;
     };
     tracing::info!(
@@ -91,12 +97,18 @@ pub(super) fn on_drag_frame(ctx: &RunLoopContext, pid: i32, drag: DraggedFrame) 
     let timer = start_timer(ctx, interval_ms);
     crate::macos::set_active_drag_window(Some(session.window_id));
     let mut controller = ctx.mouse_resize.borrow_mut();
+    controller.last_used_press = last_mouse_gesture().map(|g| g.down_time);
     controller.session = Some(session);
     controller.timer = Some(timer);
 }
 
 /// Decide whether this frame is the start of a user resize of a tiled window.
-fn try_start_session(state: &State, pid: i32, drag: DraggedFrame) -> Option<ResizeSession> {
+fn try_start_session(
+    state: &State,
+    pid: i32,
+    drag: DraggedFrame,
+    last_used_press: Option<Instant>,
+) -> Option<ResizeSession> {
     let window = state.windows.get(&drag.window_id)?;
     if window.pid != pid {
         return None;
@@ -121,21 +133,10 @@ fn try_start_session(state: &State, pid: i32, drag: DraggedFrame) -> Option<Resi
     if !is_resize(&window.frame, &drag.frame) {
         return None;
     }
-    // The button being down isn't enough: apps also resize themselves (e.g. a
-    // browser adjusting its height) while the user clicks somewhere else. Only
-    // count it when the cursor is on an edge that actually moved.
-    let Some(cursor) = current_cursor_position() else {
-        tracing::debug!("Mouse resize: cursor position unavailable, ignoring resize");
-        return None;
-    };
-    if !cursor_grabs_moved_edge(&window.frame, &drag.frame, cursor) {
-        tracing::debug!(
-            "Mouse resize: window {} resized ({:?} -> {:?}) but cursor at {:?} is not on a moved edge; ignoring",
-            window.id,
-            window.frame,
-            drag.frame,
-            cursor
-        );
+    // A held button isn't enough: apps also resize themselves (e.g. a browser
+    // adjusting its height) while the user clicks somewhere else. Only count it
+    // when the user pressed on an edge that actually moved.
+    if !user_grabbed_moved_edge(window.id, &window.frame, &drag.frame, last_used_press) {
         return None;
     }
     let display = state.displays.get(&display_id)?;
@@ -151,6 +152,59 @@ fn try_start_session(state: &State, pid: i32, drag: DraggedFrame) -> Option<Resi
         started_at: Instant::now(),
         last_change: Instant::now(),
     })
+}
+
+/// Did the user press on the edge that moved? Uses the recorded mouse-down location
+/// when the button watcher is running (timing-independent), otherwise the live cursor.
+fn user_grabbed_moved_edge(
+    window_id: WindowId,
+    baseline: &Rect,
+    current: &Rect,
+    last_used_press: Option<Instant>,
+) -> bool {
+    if mouse_button_watcher_running() {
+        let Some(gesture) = last_mouse_gesture() else {
+            tracing::debug!(
+                "Mouse resize: window {} resized with no recorded press; ignoring",
+                window_id
+            );
+            return false;
+        };
+        if last_used_press == Some(gesture.down_time) {
+            tracing::debug!(
+                "Mouse resize: window {} resized after its press already ended a drag; ignoring",
+                window_id
+            );
+            return false;
+        }
+        if !gesture.is_recent(DRAG_GESTURE_GRACE) {
+            tracing::debug!(
+                "Mouse resize: window {} resized long after the last press; ignoring",
+                window_id
+            );
+            return false;
+        }
+        let ok = press_on_moved_edge(baseline, current, gesture.down_at);
+        if !ok {
+            tracing::debug!(
+                "Mouse resize: window {} resized ({:?} -> {:?}) but press at {:?} was not on a moved edge; ignoring",
+                window_id, baseline, current, gesture.down_at
+            );
+        }
+        return ok;
+    }
+    let Some(cursor) = current_cursor_position() else {
+        tracing::debug!("Mouse resize: cursor position unavailable, ignoring resize");
+        return false;
+    };
+    let ok = cursor_grabs_moved_edge(baseline, current, cursor);
+    if !ok {
+        tracing::debug!(
+            "Mouse resize: window {} resized ({:?} -> {:?}) but cursor at {:?} is not on a moved edge; ignoring",
+            window_id, baseline, current, cursor
+        );
+    }
+    ok
 }
 
 fn invalidate(timer: &CFRunLoopTimer) {

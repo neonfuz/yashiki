@@ -32,6 +32,11 @@ const BOUNDARY_TOLERANCE: i32 = 2;
 /// itself while the user happens to hold the button elsewhere.
 const GRAB_TOLERANCE: f64 = 48.0;
 
+/// How close the mouse-down must be to an edge of the window's pre-drag frame.
+/// macOS's resize handle extends a few points either side of the edge; the extra
+/// room covers apps whose actual frame is a little off their laid-out frame.
+const PRESS_TOLERANCE: f64 = 20.0;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Edge {
     Left,
@@ -116,20 +121,43 @@ pub fn is_resize(baseline: &Rect, current: &Rect) -> bool {
 
 /// True if `cursor` is on (within [`GRAB_TOLERANCE`] of) an edge of `current`
 /// that moved relative to `baseline`, i.e. the user is plausibly dragging it.
+///
+/// Fallback for when the mouse-down location is unknown; it depends on reading
+/// the cursor promptly and is less reliable under load than [`press_on_moved_edge`].
 pub fn cursor_grabs_moved_edge(baseline: &Rect, current: &Rect, cursor: (f64, f64)) -> bool {
+    point_on_moved_edge(current, baseline, current, cursor, GRAB_TOLERANCE)
+}
+
+/// True if the mouse-down at `press` landed on an edge of the window's frame before
+/// the drag (`baseline`) that has since moved. Unlike the cursor check, this does not
+/// depend on when the resize notification is processed.
+pub fn press_on_moved_edge(baseline: &Rect, current: &Rect, press: (f64, f64)) -> bool {
+    point_on_moved_edge(baseline, baseline, current, press, PRESS_TOLERANCE)
+}
+
+/// Is `point` within `tolerance` of an edge of `reference`, for an edge that moved
+/// between `baseline` and `current`?
+fn point_on_moved_edge(
+    reference: &Rect,
+    baseline: &Rect,
+    current: &Rect,
+    point: (f64, f64),
+    tolerance: f64,
+) -> bool {
+    let r = edges(reference);
     let b = edges(baseline);
     let c = edges(current);
-    let (x, y) = cursor;
-    let t = GRAB_TOLERANCE;
+    let (x, y) = point;
+    let t = tolerance;
     let moved = |a: i32, b: i32| (a - b).abs() >= MOVE_THRESHOLD;
-    let within_x = x >= c.left as f64 - t && x <= c.right as f64 + t;
-    let within_y = y >= c.top as f64 - t && y <= c.bottom as f64 + t;
+    let within_x = x >= r.left as f64 - t && x <= r.right as f64 + t;
+    let within_y = y >= r.top as f64 - t && y <= r.bottom as f64 + t;
     let near = |pos: f64, edge: i32| (pos - edge as f64).abs() <= t;
 
-    (moved(c.left, b.left) && within_y && near(x, c.left))
-        || (moved(c.right, b.right) && within_y && near(x, c.right))
-        || (moved(c.top, b.top) && within_x && near(y, c.top))
-        || (moved(c.bottom, b.bottom) && within_x && near(y, c.bottom))
+    (moved(c.left, b.left) && within_y && near(x, r.left))
+        || (moved(c.right, b.right) && within_y && near(x, r.right))
+        || (moved(c.top, b.top) && within_x && near(y, r.top))
+        || (moved(c.bottom, b.bottom) && within_x && near(y, r.bottom))
 }
 
 struct Edges {
@@ -487,6 +515,29 @@ mod tests {
         let c = rect(b.x, b.y, b.width + 100, b.height);
         // Right on the edge's x but far below the window.
         assert!(!cursor_grabs_moved_edge(&b, &c, (595.0, 1500.0)));
+    }
+
+    #[test]
+    fn press_on_pre_drag_edge_counts_even_if_far_from_new_edge() {
+        let b = main_window();
+        // A fast drag processed late: the edge is now 400pt away from the press.
+        let c = rect(b.x, b.y, b.width + 400, b.height);
+        // Pressed just inside the original right edge (x=495).
+        assert!(press_on_moved_edge(&b, &c, (492.0, 300.0)));
+        // The live-cursor check would reject the same point.
+        assert!(!cursor_grabs_moved_edge(&b, &c, (492.0, 300.0)));
+    }
+
+    #[test]
+    fn press_elsewhere_rejected() {
+        let b = main_window();
+        let c = rect(b.x, b.y, b.width, b.height + 70);
+        // Clicked in the middle of the window while it grew by itself.
+        assert!(!press_on_moved_edge(&b, &c, (250.0, 300.0)));
+        // Clicked on an edge that didn't move.
+        assert!(!press_on_moved_edge(&b, &c, (495.0, 300.0)));
+        // Clicked on the bottom edge that did move.
+        assert!(press_on_moved_edge(&b, &c, (250.0, 788.0)));
     }
 
     #[test]
