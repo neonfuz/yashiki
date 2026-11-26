@@ -97,6 +97,25 @@ The layout engine should:
 |---------|------|-------------|
 | `focus-changed` | `<window_id>` | Notification of focus change |
 
+### Mouse Resize
+
+When mouse resize is enabled (`yashiki set-mouse-resize enabled`) and the user drags an
+edge of a tiled window that does not touch the outer gap, yashiki sends:
+
+```json
+{"Command":{"cmd":"drag-edge","args":["123","right","640"]}}
+```
+
+Args are the window ID, the dragged edge (`left`, `right`, `top`, or `bottom`), and the
+edge's new position in the coordinate space of the most recent layout result (an x
+coordinate for `left`/`right`, a y coordinate for `top`/`bottom`). Corner drags send one
+command per edge.
+
+The layout engine should update whatever parameter produces that edge and return `Ok`.
+Return `Error` for edges it cannot adjust; yashiki then lets the edge snap back. The
+command is optional: engines that don't implement it simply return `Error`. yashiki
+retiles on its own schedule while the user drags, so `NeedsRetile` is not required.
+
 ### Optional Commands
 
 Layout engines define their own commands. Examples from built-in engines:
@@ -110,6 +129,7 @@ Layout engines define their own commands. Examples from built-in engines:
 - `set-main-count <n>` - Set main window count
 - `zoom [window_id]` - Move window to main area
 - `set-inner-gap <px>` - Gap between windows
+- `drag-edge <window_id> <edge> <position>` - Move the main/stack divider (sent by yashiki on mouse resize)
 
 **byobu (accordion):**
 - `set-padding <px>` - Stagger offset between windows

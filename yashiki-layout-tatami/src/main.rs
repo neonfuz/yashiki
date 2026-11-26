@@ -10,6 +10,17 @@ struct LayoutState {
     inner_gap: u32,
     main_window_id: Option<u32>,
     focused_window_id: Option<u32>,
+    /// Snapshot of the most recent layout, used to interpret `drag-edge`.
+    last_layout: Option<LastLayout>,
+}
+
+/// What the most recent layout looked like, so a dragged window edge can be
+/// mapped back onto the parameter that produced it.
+#[derive(Debug, Clone, Default)]
+struct LastLayout {
+    width: u32,
+    main_ids: Vec<u32>,
+    stack_ids: Vec<u32>,
 }
 
 impl Default for LayoutState {
@@ -20,6 +31,7 @@ impl Default for LayoutState {
             inner_gap: 0,
             main_window_id: None,
             focused_window_id: None,
+            last_layout: None,
         }
     }
 }
@@ -49,6 +61,7 @@ fn handle_message(state: &mut LayoutState, msg: LayoutMessage) -> LayoutResult {
             windows,
         } => {
             let geometries = generate_layout(state, width, height, &windows);
+            state.last_layout = Some(last_layout_from(state, width, &geometries));
             LayoutResult::Layout {
                 windows: geometries,
             }
@@ -132,6 +145,7 @@ fn handle_command(state: &mut LayoutState, cmd: &str, args: &[String]) -> Layout
             state.inner_gap = state.inner_gap.saturating_sub(delta);
             LayoutResult::Ok
         }
+        "drag-edge" => drag_edge(state, args),
         "focus-changed" => {
             if let Some(id) = args.first().and_then(|s| s.parse::<u32>().ok()) {
                 state.focused_window_id = Some(id);
@@ -161,6 +175,68 @@ fn handle_command(state: &mut LayoutState, cmd: &str, args: &[String]) -> Layout
             message: format!("unknown command: {}", cmd),
         },
     }
+}
+
+const MIN_RATIO: f64 = 0.1;
+const MAX_RATIO: f64 = 0.9;
+
+fn last_layout_from(state: &LayoutState, width: u32, geometries: &[WindowGeometry]) -> LastLayout {
+    // generate_layout emits main windows first, then the stack.
+    let main_count = (state.main_count as usize).min(geometries.len());
+    LastLayout {
+        width,
+        main_ids: geometries[..main_count].iter().map(|g| g.id).collect(),
+        stack_ids: geometries[main_count..].iter().map(|g| g.id).collect(),
+    }
+}
+
+/// `drag-edge <window_id> <left|right|top|bottom> <position>`
+///
+/// The user dragged one edge of a window to `position` (in the same coordinate
+/// space as layout results). Tatami only models the main/stack divider, so the
+/// main windows' right edge and the stack windows' left edge move the ratio;
+/// every other edge is rejected and snaps back on the next layout.
+fn drag_edge(state: &mut LayoutState, args: &[String]) -> LayoutResult {
+    let usage = || LayoutResult::Error {
+        message: "usage: drag-edge <window_id> <left|right|top|bottom> <position>".to_string(),
+    };
+    let (Some(id), Some(edge), Some(position)) = (
+        args.first().and_then(|s| s.parse::<u32>().ok()),
+        args.get(1).map(String::as_str),
+        args.get(2).and_then(|s| s.parse::<f64>().ok()),
+    ) else {
+        return usage();
+    };
+    let Some(last) = state.last_layout.as_ref() else {
+        return LayoutResult::Error {
+            message: "no layout yet".to_string(),
+        };
+    };
+    if last.stack_ids.is_empty() {
+        return LayoutResult::Error {
+            message: "no main/stack divider with a single column".to_string(),
+        };
+    }
+
+    let main_width = match edge {
+        "right" if last.main_ids.contains(&id) => position,
+        "left" if last.stack_ids.contains(&id) => position - state.inner_gap as f64,
+        "left" | "right" | "top" | "bottom" => {
+            return LayoutResult::Error {
+                message: format!("{} edge of window {} is not adjustable", edge, id),
+            }
+        }
+        _ => return usage(),
+    };
+
+    let available = last.width.saturating_sub(state.inner_gap);
+    if available == 0 {
+        return LayoutResult::Error {
+            message: "layout area too small".to_string(),
+        };
+    }
+    state.main_ratio = (main_width / available as f64).clamp(MIN_RATIO, MAX_RATIO);
+    LayoutResult::Ok
 }
 
 fn generate_layout(
@@ -254,4 +330,103 @@ fn generate_layout(
     }
 
     windows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn layout(state: &mut LayoutState, width: u32, windows: &[u32]) -> Vec<WindowGeometry> {
+        match handle_message(
+            state,
+            LayoutMessage::Layout {
+                width,
+                height: 1000,
+                windows: windows.to_vec(),
+            },
+        ) {
+            LayoutResult::Layout { windows } => windows,
+            other => panic!("unexpected {:?}", other),
+        }
+    }
+
+    fn drag(state: &mut LayoutState, id: u32, edge: &str, pos: f64) -> LayoutResult {
+        handle_command(
+            state,
+            "drag-edge",
+            &[id.to_string(), edge.to_string(), pos.to_string()],
+        )
+    }
+
+    #[test]
+    fn drag_main_right_edge_sets_ratio() {
+        let mut state = LayoutState {
+            inner_gap: 10,
+            ..Default::default()
+        };
+        layout(&mut state, 1010, &[1, 2, 3]);
+        assert!(matches!(drag(&mut state, 1, "right", 600.0), LayoutResult::Ok));
+        assert!((state.main_ratio - 0.6).abs() < 1e-9);
+        let geoms = layout(&mut state, 1010, &[1, 2, 3]);
+        assert_eq!(geoms[0].width, 600);
+        assert_eq!(geoms[1].x, 610);
+    }
+
+    #[test]
+    fn drag_stack_left_edge_accounts_for_gap() {
+        let mut state = LayoutState {
+            inner_gap: 10,
+            ..Default::default()
+        };
+        layout(&mut state, 1010, &[1, 2]);
+        assert!(matches!(drag(&mut state, 2, "left", 310.0), LayoutResult::Ok));
+        assert!((state.main_ratio - 0.3).abs() < 1e-9);
+    }
+
+    #[test]
+    fn drag_clamps_ratio() {
+        let mut state = LayoutState::default();
+        layout(&mut state, 1000, &[1, 2]);
+        drag(&mut state, 1, "right", 5.0);
+        assert_eq!(state.main_ratio, MIN_RATIO);
+        drag(&mut state, 1, "right", 2000.0);
+        assert_eq!(state.main_ratio, MAX_RATIO);
+    }
+
+    #[test]
+    fn drag_rejects_non_divider_edges() {
+        let mut state = LayoutState::default();
+        layout(&mut state, 1000, &[1, 2, 3]);
+        for (id, edge) in [(1, "left"), (2, "right"), (2, "bottom"), (3, "top")] {
+            assert!(
+                matches!(drag(&mut state, id, edge, 100.0), LayoutResult::Error { .. }),
+                "{} {} should be rejected",
+                id,
+                edge
+            );
+        }
+        assert_eq!(state.main_ratio, 0.5);
+    }
+
+    #[test]
+    fn drag_rejects_single_column() {
+        let mut state = LayoutState::default();
+        layout(&mut state, 1000, &[1]);
+        assert!(matches!(
+            drag(&mut state, 1, "right", 600.0),
+            LayoutResult::Error { .. }
+        ));
+    }
+
+    #[test]
+    fn drag_respects_zoomed_main_window() {
+        let mut state = LayoutState::default();
+        handle_command(&mut state, "zoom", &["3".to_string()]);
+        layout(&mut state, 1000, &[1, 2, 3]);
+        assert!(matches!(drag(&mut state, 3, "right", 700.0), LayoutResult::Ok));
+        assert!(matches!(
+            drag(&mut state, 1, "right", 700.0),
+            LayoutResult::Error { .. }
+        ));
+    }
 }
