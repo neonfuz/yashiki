@@ -265,7 +265,7 @@ yashiki layout-set-default tatami
 # Use custom layout for specific tag (layout name only, not path)
 yashiki layout-set --tags 4 my-custom-layout
 
-# Configure outer gap (global, applied by daemon to all layouts)
+# Configure outer gap (applied by daemon to all layouts; --output for one display)
 yashiki set-outer-gap 10
 
 # Configure inner gap (layout-specific)

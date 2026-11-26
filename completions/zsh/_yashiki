@@ -218,7 +218,7 @@ _yashiki() {
     case $state in
         args)
             case $line[1] in
-                start|version|tag-view-last|window-toggle-fullscreen|window-toggle-float|window-close|list-outputs|get-state|focused-window|exec-path|list-rules|get-cursor-warp|get-auto-raise|get-mouse-resize|get-menu-bar-status|get-outer-gap|get-mode|quit)
+                start|version|tag-view-last|window-toggle-fullscreen|window-toggle-float|window-close|list-outputs|get-state|focused-window|exec-path|list-rules|get-cursor-warp|get-auto-raise|get-mouse-resize|get-menu-bar-status|get-mode|quit)
                     # No arguments
                     ;;
                 declare-mode|enter-mode)
@@ -320,7 +320,12 @@ _yashiki() {
                     _arguments '1:mode:_yashiki_menu_bar_modes'
                     ;;
                 set-outer-gap)
-                    _arguments '*:gap value:'
+                    _arguments \
+                        '--output[Output ID or name]:output:' \
+                        '*:gap value:'
+                    ;;
+                get-outer-gap)
+                    _arguments '--output[Output ID or name]:output:'
                     ;;
                 subscribe)
                     _arguments \

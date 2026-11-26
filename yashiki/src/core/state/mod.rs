@@ -7,7 +7,7 @@ use crate::event::Event;
 use crate::macos::DisplayId;
 use crate::platform::WindowSystem;
 use yashiki_ipc::{
-    Direction, OutputDirection, OutputSpecifier, RuleAction, RuleMatcher, WindowRule,
+    Direction, OuterGap, OutputDirection, OutputSpecifier, RuleAction, RuleMatcher, WindowRule,
 };
 
 /// Information about a window that was ignored by rule, tracked for re-evaluation.
@@ -163,6 +163,10 @@ pub struct State {
     pub ignored_windows: HashMap<WindowId, IgnoredWindowInfo>,
     /// Saved visible_tags for disconnected displays, restored on reconnection.
     pub saved_display_tags: HashMap<DisplayId, Tag>,
+    /// Per-display outer gap overrides (e.g. set by mouse resize). Displays without
+    /// an entry use `config.outer_gap`. Keyed by display ID and kept across
+    /// disconnects, so a monitor gets its gaps back when reconnected.
+    pub display_outer_gaps: HashMap<DisplayId, OuterGap>,
     /// Tracks the last intentional focus operation to suppress spurious macOS focus changes.
     pub focus_intent: Option<FocusIntent>,
     /// State for auto-raise (focus follows mouse) feature.
@@ -200,6 +204,7 @@ impl State {
             config: Config::new(),
             ignored_windows: HashMap::new(),
             saved_display_tags: HashMap::new(),
+            display_outer_gaps: HashMap::new(),
             focus_intent: None,
             auto_raise_state: AutoRaiseState::default(),
             window_z_order: Vec::new(),
@@ -212,6 +217,23 @@ impl State {
     /// Subsequent CGWindowList-based sync within `FRAME_WRITE_SUPPRESS_MS` will
     /// skip overwriting this window's frame, protecting against the macOS AX
     /// catch-up race where stale positions would clobber our intended state.
+    /// Outer gap in effect on `display_id`: its override if set, else the global gap.
+    pub fn outer_gap_for(&self, display_id: DisplayId) -> OuterGap {
+        self.display_outer_gaps
+            .get(&display_id)
+            .copied()
+            .unwrap_or(self.config.outer_gap)
+    }
+
+    /// Set the outer gap for one display. Matching the global gap drops the override.
+    pub fn set_display_outer_gap(&mut self, display_id: DisplayId, gap: OuterGap) {
+        if gap == self.config.outer_gap {
+            self.display_outer_gaps.remove(&display_id);
+        } else {
+            self.display_outer_gaps.insert(display_id, gap);
+        }
+    }
+
     pub fn record_frame_write(&mut self, window_id: WindowId) {
         self.recent_frame_writes.insert(window_id, Instant::now());
     }

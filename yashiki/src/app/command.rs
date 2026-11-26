@@ -633,17 +633,38 @@ pub fn process_command(
         }),
 
         // Outer gap
-        Command::SetOuterGap { values } => match OuterGap::from_args(values) {
-            Some(gap) => {
-                tracing::info!("Set outer gap: {}", gap);
-                state.config.outer_gap = gap;
-                CommandResult::ok_with_effects(vec![Effect::Retile])
+        Command::SetOuterGap { values, output } => {
+            let Some(gap) = OuterGap::from_args(values) else {
+                return CommandResult::error(
+                    "usage: set-outer-gap [--output <id|name>] <all> | <v h> | <t r b l>",
+                );
+            };
+            match output {
+                Some(spec) => {
+                    let Some(display_id) = state.resolve_output(spec) else {
+                        return CommandResult::error(output_not_found(spec));
+                    };
+                    tracing::info!("Set outer gap on display {}: {}", display_id, gap);
+                    state.set_display_outer_gap(display_id, gap);
+                }
+                None => {
+                    tracing::info!("Set outer gap (all displays): {}", gap);
+                    state.config.outer_gap = gap;
+                    state.display_outer_gaps.clear();
+                }
             }
-            None => CommandResult::error("usage: set-outer-gap <all> | <v h> | <t r b l>"),
-        },
-        Command::GetOuterGap => CommandResult::with_response(Response::OuterGap {
-            outer_gap: state.config.outer_gap,
-        }),
+            CommandResult::ok_with_effects(vec![Effect::Retile])
+        }
+        Command::GetOuterGap { output } => {
+            let outer_gap = match output {
+                Some(spec) => match state.resolve_output(spec) {
+                    Some(display_id) => state.outer_gap_for(display_id),
+                    None => return CommandResult::error(output_not_found(spec)),
+                },
+                None => state.config.outer_gap,
+            };
+            CommandResult::with_response(Response::OuterGap { outer_gap })
+        }
 
         // Log level - handled in ipc_source_callback (needs RunLoopContext)
         Command::SetLogLevel { .. } | Command::GetLogLevel => CommandResult::ok(),
@@ -790,5 +811,12 @@ fn format_button_state(state: ButtonState) -> String {
         ButtonState::None => "none".to_string(),
         ButtonState::Enabled => "enabled".to_string(),
         ButtonState::Disabled => "disabled".to_string(),
+    }
+}
+
+fn output_not_found(spec: &yashiki_ipc::OutputSpecifier) -> String {
+    match spec {
+        yashiki_ipc::OutputSpecifier::Id(id) => format!("output not found: {}", id),
+        yashiki_ipc::OutputSpecifier::Name(name) => format!("output not found: {}", name),
     }
 }

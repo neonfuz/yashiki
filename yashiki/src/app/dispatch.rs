@@ -112,7 +112,7 @@ fn space_gate(cmd: &Command) -> Option<SpaceGate<'_>> {
         | Command::SetMenuBarStatus { .. }
         | Command::GetMenuBarStatus
         | Command::SetOuterGap { .. }
-        | Command::GetOuterGap
+        | Command::GetOuterGap { .. }
         | Command::SetLogLevel { .. }
         | Command::GetLogLevel
         | Command::Quit => None,
@@ -215,7 +215,7 @@ mod tests {
     use crate::platform::mock::{
         create_test_display, create_test_window, MockWindowManipulator, MockWindowSystem,
     };
-    use yashiki_ipc::{Direction, OutputDirection};
+    use yashiki_ipc::{Direction, OuterGap, OutputDirection};
 
     type TestContext = (
         RefCell<State>,
@@ -392,6 +392,86 @@ mod tests {
 
         assert!(matches!(response, Response::Error { .. }));
         assert_eq!(ctx.0.borrow().visible_tags().mask(), 0b1);
+    }
+
+    fn two_display_context() -> TestContext {
+        let ws = MockWindowSystem::new()
+            .with_displays(vec![
+                create_test_display(1, 0.0, 0.0, 1920.0, 1080.0),
+                create_test_display(2, 1920.0, 0.0, 1920.0, 1080.0),
+            ])
+            .with_windows(vec![create_test_window(
+                100, 1000, "Safari", 0.0, 0.0, 960.0, 1080.0,
+            )])
+            .with_focused(Some(100));
+        setup_test_context_with(ws)
+    }
+
+    fn get_gap(ctx: &TestContext, output: Option<OutputSpecifier>) -> OuterGap {
+        match dispatch(ctx, Command::GetOuterGap { output }) {
+            Response::OuterGap { outer_gap } => outer_gap,
+            other => panic!("unexpected response: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_outer_gap_per_display() {
+        let ctx = two_display_context();
+        let set = |values: &[&str], output| {
+            dispatch(
+                &ctx,
+                Command::SetOuterGap {
+                    values: values.iter().map(|s| s.to_string()).collect(),
+                    output,
+                },
+            )
+        };
+
+        assert!(matches!(set(&["10"], None), Response::Ok));
+        assert!(matches!(
+            set(&["50", "10", "10", "10"], Some(OutputSpecifier::Id(2))),
+            Response::Ok
+        ));
+        assert_eq!(get_gap(&ctx, None), OuterGap::all(10));
+        assert_eq!(
+            get_gap(&ctx, Some(OutputSpecifier::Id(1))),
+            OuterGap::all(10)
+        );
+        assert_eq!(
+            get_gap(&ctx, Some(OutputSpecifier::Id(2))),
+            OuterGap {
+                top: 50,
+                right: 10,
+                bottom: 10,
+                left: 10
+            }
+        );
+
+        // A global set applies to every display again.
+        assert!(matches!(set(&["20"], None), Response::Ok));
+        assert_eq!(
+            get_gap(&ctx, Some(OutputSpecifier::Id(2))),
+            OuterGap::all(20)
+        );
+
+        // Unknown output is an error, not a silent global change.
+        assert!(matches!(
+            set(&["5"], Some(OutputSpecifier::Id(99))),
+            Response::Error { .. }
+        ));
+        assert_eq!(get_gap(&ctx, None), OuterGap::all(20));
+    }
+
+    #[test]
+    fn test_display_gap_matching_global_drops_override() {
+        let ctx = two_display_context();
+        let mut state = ctx.0.borrow_mut();
+        state.config.outer_gap = OuterGap::all(10);
+        state.set_display_outer_gap(2, OuterGap::all(30));
+        assert_eq!(state.outer_gap_for(2), OuterGap::all(30));
+        assert_eq!(state.outer_gap_for(1), OuterGap::all(10));
+        state.set_display_outer_gap(2, OuterGap::all(10));
+        assert!(state.display_outer_gaps.is_empty());
     }
 
     #[test]

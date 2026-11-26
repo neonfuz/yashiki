@@ -291,9 +291,10 @@ Drag the edge of a tiled window to change the layout instead of having it snap b
 - **Edges facing another window** are sent to the layout engine. With tatami, dragging the edge
   between the main and stack areas changes the main ratio (clamped to 0.1-0.9). Edges the layout
   can't adjust (such as the edge between two stacked windows) snap back when you let go.
-- **Edges touching the outer gap** change that side of the outer gap. The window's opposite edge
-  stays where it is, so dragging the main window's outer edge doesn't move the main/stack divider.
-  The outer gap is global, so this affects every display.
+- **Edges touching the outer gap** change that side of the outer gap on that display only, so you
+  can widen the gaps on a large monitor while a smaller one keeps the global gap. The window's
+  opposite edge stays where it is, so dragging the main window's outer edge doesn't move the
+  main/stack divider. `yashiki set-outer-gap` without `--output` resets every display.
 - **Corner drags** apply both edges.
 
 Other windows retile live while you drag, at most once per interval; the dragged window snaps into
@@ -325,14 +326,23 @@ yashiki get-menu-bar-status               # Get current status
 
 ### Outer Gap
 
-Control the gap between windows and screen edges. Applied globally to all layouts and fullscreen windows.
+Control the gap between windows and screen edges. Applies to all layouts and fullscreen windows.
+
+Without `--output`, the gap applies to every display (and clears any per-display gaps). With
+`--output`, it applies to that display only; other displays keep the global gap. `--output` must
+come before the values.
 
 ```sh
-yashiki set-outer-gap 10              # Set all sides to 10px
-yashiki set-outer-gap 10 20           # Set vertical=10px, horizontal=20px
-yashiki set-outer-gap 10 20 15 25     # Set top=10, right=20, bottom=15, left=25 (CSS-style)
-yashiki get-outer-gap                 # Get current outer gap
+yashiki set-outer-gap 10                        # Set all sides to 10px on every display
+yashiki set-outer-gap 10 20                     # Set vertical=10px, horizontal=20px
+yashiki set-outer-gap 10 20 15 25               # Set top=10, right=20, bottom=15, left=25 (CSS-style)
+yashiki set-outer-gap --output 2 50 10 10 10    # Only display 2 (ID or name, see list-outputs)
+yashiki get-outer-gap                           # Get the global outer gap
+yashiki get-outer-gap --output 2                # Get the gap in effect on display 2
 ```
+
+Per-display gaps (including ones set by [mouse resize](#mouse-resize)) are kept if the display is
+disconnected and come back when it reconnects.
 
 ### State Streaming
 

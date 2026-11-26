@@ -767,10 +767,17 @@ pub enum Command {
     GetMenuBarStatus,
 
     // Outer gap
+    /// Without `output`, sets the gap for every display (clearing per-display gaps).
     SetOuterGap {
         values: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<OutputSpecifier>,
     },
-    GetOuterGap,
+    /// Without `output`, returns the global gap.
+    GetOuterGap {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<OutputSpecifier>,
+    },
 
     // Log level
     SetLogLevel {
@@ -1850,6 +1857,7 @@ mod tests {
     fn test_command_set_outer_gap_serialization() {
         let cmd = Command::SetOuterGap {
             values: vec!["10".to_string()],
+            output: None,
         };
         let json = serde_json::to_string(&cmd).unwrap();
         assert!(json.contains("\"type\":\"set_outer_gap\""));
@@ -1857,8 +1865,9 @@ mod tests {
 
         let deserialized: Command = serde_json::from_str(&json).unwrap();
         match deserialized {
-            Command::SetOuterGap { values } => {
+            Command::SetOuterGap { values, output } => {
                 assert_eq!(values, vec!["10"]);
+                assert_eq!(output, None);
             }
             _ => panic!("Wrong variant"),
         }
@@ -1866,12 +1875,14 @@ mod tests {
         // With two values
         let cmd = Command::SetOuterGap {
             values: vec!["10".to_string(), "20".to_string()],
+            output: Some(OutputSpecifier::Id(2)),
         };
         let json = serde_json::to_string(&cmd).unwrap();
         let deserialized: Command = serde_json::from_str(&json).unwrap();
         match deserialized {
-            Command::SetOuterGap { values } => {
+            Command::SetOuterGap { values, output } => {
                 assert_eq!(values, vec!["10", "20"]);
+                assert_eq!(output, Some(OutputSpecifier::Id(2)));
             }
             _ => panic!("Wrong variant"),
         }
@@ -1879,12 +1890,25 @@ mod tests {
 
     #[test]
     fn test_command_get_outer_gap_serialization() {
-        let cmd = Command::GetOuterGap;
+        let cmd = Command::GetOuterGap { output: None };
         let json = serde_json::to_string(&cmd).unwrap();
         assert!(json.contains("\"type\":\"get_outer_gap\""));
 
         let deserialized: Command = serde_json::from_str(&json).unwrap();
-        assert!(matches!(deserialized, Command::GetOuterGap));
+        assert!(matches!(
+            deserialized,
+            Command::GetOuterGap { output: None }
+        ));
+    }
+
+    #[test]
+    fn test_outer_gap_commands_accept_json_without_output() {
+        // Clients from before per-display gaps send no `output` field.
+        let get: Command = serde_json::from_str(r#"{"type":"get_outer_gap"}"#).unwrap();
+        assert!(matches!(get, Command::GetOuterGap { output: None }));
+        let set: Command =
+            serde_json::from_str(r#"{"type":"set_outer_gap","values":["5"]}"#).unwrap();
+        assert!(matches!(set, Command::SetOuterGap { output: None, .. }));
     }
 
     #[test]
