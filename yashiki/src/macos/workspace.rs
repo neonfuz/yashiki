@@ -1,5 +1,4 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::mpsc as std_mpsc;
@@ -21,18 +20,16 @@ pub fn get_frontmost_app_pid() -> Option<i32> {
         .map(|app| app.processIdentifier())
 }
 
-/// Bundle identifiers of all running apps, keyed by pid. One `runningApplications`
-/// scan, for callers that need bundle ids for many windows at once.
-pub fn running_app_bundle_ids() -> HashMap<i32, String> {
+/// Get the bundle identifier for an application with the given PID.
+pub fn get_bundle_id_for_pid(pid: i32) -> Option<String> {
     let workspace = NSWorkspace::sharedWorkspace();
-    workspace
-        .runningApplications()
-        .iter()
-        .filter_map(|app| {
-            let id = app.bundleIdentifier()?.to_string();
-            Some((app.processIdentifier(), id))
-        })
-        .collect()
+    let apps = workspace.runningApplications();
+    for app in apps {
+        if app.processIdentifier() == pid {
+            return app.bundleIdentifier().map(|s| s.to_string());
+        }
+    }
+    None
 }
 
 #[allow(deprecated)]

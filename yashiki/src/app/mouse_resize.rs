@@ -22,7 +22,7 @@ use core_foundation::runloop::{
 use core_foundation_sys::runloop::CFRunLoopTimerInvalidate;
 use yashiki_ipc::{MouseModifier, MouseMoveMode, MouseResizeMode};
 
-use super::retile::{do_live_drag_retile, do_retile};
+use super::retile::{do_retile, do_retile_except};
 use super::RunLoopContext;
 use crate::core::mouse_resize::{
     apply_gap_adjustments, cursor_grabs_moved_edge, is_move, is_resize, point_in_rect,
@@ -361,21 +361,12 @@ fn tick(ctx: &RunLoopContext) {
         session.clone()
     };
 
-    let started = Instant::now();
     apply_adjustments(&ctx.state, &ctx.layout_engine_manager, &session);
-    // Only the dragged display: other displays sharing the layout engine catch up
-    // in the full retile when the drag ends.
-    do_live_drag_retile(
+    do_retile_except(
         &ctx.state,
         &ctx.layout_engine_manager,
         &ctx.window_manipulator,
-        session.display_id,
         session.window_id,
-    );
-    tracing::debug!(
-        "Mouse {:?}: live retile took {:.1}ms",
-        session.kind,
-        started.elapsed().as_secs_f64() * 1000.0
     );
 }
 

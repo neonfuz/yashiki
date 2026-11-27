@@ -1,5 +1,4 @@
-use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use core_graphics::geometry::{CGPoint, CGSize};
 
@@ -7,7 +6,7 @@ use crate::core::{Rect, WindowMove};
 use crate::macos::space::SpacePresence;
 use crate::macos::{
     activate_application, get_frontmost_app_pid, AXUIElement, DisplayId, DisplayInfo,
-    EnhancedUiSuppressor, WindowInfo, AX_ERROR_INVALID_UI_ELEMENT,
+    EnhancedUiSuppressor, WindowInfo,
 };
 use yashiki_ipc::{ButtonInfo, ExtendedWindowAttributes, WindowGeometry};
 
@@ -167,15 +166,7 @@ impl Default for MacOSWindowSystem {
 /// This abstraction allows mocking in tests.
 pub trait WindowManipulator {
     fn apply_window_moves(&self, moves: &[WindowMove]);
-    /// Move windows to `geometries` (relative to `frame`). `pids` maps each window
-    /// ID to its owning process.
-    fn apply_layout(
-        &self,
-        display_id: DisplayId,
-        frame: &Rect,
-        geometries: &[WindowGeometry],
-        pids: &HashMap<u32, i32>,
-    );
+    fn apply_layout(&self, display_id: DisplayId, frame: &Rect, geometries: &[WindowGeometry]);
     fn focus_window(&self, window_id: u32, pid: i32);
     fn refocus_window(&self, window_id: u32, pid: i32);
     fn move_window_to_position(&self, window_id: u32, pid: i32, x: i32, y: i32);
@@ -188,48 +179,8 @@ pub trait WindowManipulator {
     fn warp_cursor(&self, x: i32, y: i32);
 }
 
-/// Upper bound on cached AX window elements; the cache is simply reset past it.
-const AX_WINDOW_CACHE_LIMIT: usize = 1024;
-
 /// macOS implementation of WindowManipulator
-#[derive(Default)]
-pub struct MacOSWindowManipulator {
-    /// AX elements of windows, keyed by window ID. Finding a window's element means
-    /// listing all of its app's windows over AX, which every retile would otherwise
-    /// repeat for every app; live retiles during a drag run many times a second.
-    ax_windows: RefCell<HashMap<u32, AXUIElement>>,
-}
-
-impl MacOSWindowManipulator {
-    /// The AX element for `window_id`, from the cache or by listing `app`'s windows
-    /// (which also caches the app's other windows).
-    fn ax_window(&self, app: &AXUIElement, pid: i32, window_id: u32) -> Option<AXUIElement> {
-        if let Some(window) = self.ax_windows.borrow().get(&window_id) {
-            return Some(window.clone());
-        }
-        let windows = match app.windows() {
-            Ok(windows) => windows,
-            Err(e) => {
-                tracing::warn!("Failed to get windows for pid {}: {}", pid, e);
-                return None;
-            }
-        };
-        let mut cache = self.ax_windows.borrow_mut();
-        if cache.len() > AX_WINDOW_CACHE_LIMIT {
-            cache.clear();
-        }
-        let mut found = None;
-        for window in windows {
-            if let Some(id) = window.window_id() {
-                if id == window_id {
-                    found = Some(window.clone());
-                }
-                cache.insert(id, window);
-            }
-        }
-        found
-    }
-}
+pub struct MacOSWindowManipulator;
 
 impl WindowManipulator for MacOSWindowManipulator {
     fn apply_window_moves(&self, moves: &[WindowMove]) {
@@ -291,68 +242,81 @@ impl WindowManipulator for MacOSWindowManipulator {
         }
     }
 
-    fn apply_layout(
-        &self,
-        display_id: DisplayId,
-        frame: &Rect,
-        geometries: &[WindowGeometry],
-        pids: &HashMap<u32, i32>,
-    ) {
-        let mut by_pid: HashMap<i32, Vec<&WindowGeometry>> = HashMap::new();
-        for geom in geometries {
-            match pids.get(&geom.id) {
-                Some(pid) => by_pid.entry(*pid).or_default().push(geom),
-                None => tracing::warn!("No pid for window {} when applying layout", geom.id),
+    fn apply_layout(&self, display_id: DisplayId, frame: &Rect, geometries: &[WindowGeometry]) {
+        use std::collections::HashMap;
+
+        let offset_x = frame.x;
+        let offset_y = frame.y;
+
+        // Need to get window PIDs - we'll look them up via AX
+        // Build a map of window_id -> geometry
+        let geom_map: HashMap<u32, &WindowGeometry> =
+            geometries.iter().map(|g| (g.id, g)).collect();
+
+        // Get all on-screen windows to find PIDs
+        let window_infos = crate::macos::get_on_screen_windows();
+        let mut by_pid: HashMap<i32, Vec<(u32, &WindowGeometry)>> = HashMap::new();
+        for info in &window_infos {
+            if let Some(geom) = geom_map.get(&info.window_id) {
+                by_pid
+                    .entry(info.pid)
+                    .or_default()
+                    .push((info.window_id, geom));
             }
         }
 
         for (pid, windows) in by_pid {
             let app = AXUIElement::application(pid);
             let _no_animation = EnhancedUiSuppressor::new(&app);
-
-            for geom in windows {
-                let window_id = geom.id;
-                let new_x = geom.x + frame.x;
-                let new_y = geom.y + frame.y;
-                let new_pos = CGPoint::new(new_x as f64, new_y as f64);
-                let new_size = CGSize::new(geom.width as f64, geom.height as f64);
-
-                // A cached element can outlive its window; on that error, drop it
-                // and look the window up again once.
-                let mut applied = false;
-                for attempt in 0..2 {
-                    let Some(ax_win) = self.ax_window(&app, pid, window_id) else {
-                        break;
-                    };
-                    match ax_win.set_position(new_pos) {
-                        Err(AX_ERROR_INVALID_UI_ELEMENT) if attempt == 0 => {
-                            self.ax_windows.borrow_mut().remove(&window_id);
-                            continue;
-                        }
-                        Err(e) => {
-                            tracing::warn!("Failed to set position for window {}: {}", window_id, e)
-                        }
-                        Ok(()) => {}
-                    }
-                    if let Err(e) = ax_win.set_size(new_size) {
-                        tracing::warn!("Failed to set size for window {}: {}", window_id, e);
-                    }
-                    applied = true;
-                    break;
+            let ax_windows = match app.windows() {
+                Ok(w) => w,
+                Err(e) => {
+                    tracing::warn!("Failed to get windows for pid {}: {}", pid, e);
+                    continue;
                 }
+            };
 
-                if applied {
-                    tracing::debug!(
-                        "Applied layout to window {} (pid={}) on display {}: ({}, {}) {}x{}",
-                        window_id,
-                        pid,
-                        display_id,
-                        new_x,
-                        new_y,
-                        geom.width,
-                        geom.height
-                    );
-                } else {
+            for (window_id, geom) in windows {
+                let mut found = false;
+                for ax_win in &ax_windows {
+                    if let Some(wid) = ax_win.window_id() {
+                        if wid == window_id {
+                            let new_x = geom.x + offset_x;
+                            let new_y = geom.y + offset_y;
+                            let new_pos = CGPoint::new(new_x as f64, new_y as f64);
+                            let new_size = CGSize::new(geom.width as f64, geom.height as f64);
+
+                            if let Err(e) = ax_win.set_position(new_pos) {
+                                tracing::warn!(
+                                    "Failed to set position for window {}: {}",
+                                    window_id,
+                                    e
+                                );
+                            }
+                            if let Err(e) = ax_win.set_size(new_size) {
+                                tracing::warn!(
+                                    "Failed to set size for window {}: {}",
+                                    window_id,
+                                    e
+                                );
+                            }
+
+                            tracing::debug!(
+                                "Applied layout to window {} (pid={}) on display {}: ({}, {}) {}x{}",
+                                window_id,
+                                pid,
+                                display_id,
+                                new_x,
+                                new_y,
+                                geom.width,
+                                geom.height
+                            );
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+                if !found {
                     tracing::warn!(
                         "Could not find AX window for id {} (pid {}) when applying layout",
                         window_id,
@@ -702,6 +666,12 @@ impl WindowManipulator for MacOSWindowManipulator {
     }
 }
 
+impl Default for MacOSWindowManipulator {
+    fn default() -> Self {
+        Self
+    }
+}
+
 #[cfg(test)]
 pub mod mock {
     use std::collections::{HashMap, HashSet};
@@ -942,7 +912,6 @@ pub mod mock {
             _display_id: DisplayId,
             _frame: &crate::core::Rect,
             _geometries: &[WindowGeometry],
-            _pids: &HashMap<u32, i32>,
         ) {
         }
         fn focus_window(&self, _window_id: u32, _pid: i32) {}
