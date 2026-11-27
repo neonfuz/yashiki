@@ -134,12 +134,13 @@ fn try_start_session(
     // Where the window really was when the button went down. The tile can differ
     // from that (fixed-size apps, apps that snap to character cells), and comparing
     // a title-bar drag against the tile would make it look like a resize.
-    let start = last_mouse_gesture()
+    let measured_start = last_mouse_gesture()
         .and_then(|g| g.frame_at_press(window.id))
-        .map(|b| Rect::from_bounds(&b))
-        .unwrap_or(window.frame);
+        .map(|b| Rect::from_bounds(&b));
+    let start_measured = measured_start.is_some();
+    let start = measured_start.unwrap_or(window.frame);
     let config = &state.config;
-    let kind = if is_resize(&start, &drag.frame) {
+    let kind = if is_resize(&start, &drag.frame, start_measured) {
         if config.mouse_resize_mode != MouseResizeMode::Enabled {
             return None;
         }

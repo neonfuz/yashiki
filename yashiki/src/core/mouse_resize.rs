@@ -161,15 +161,22 @@ impl ResizeSession {
     }
 }
 
-/// True if going from `start` (the window's actual frame before the drag) to
-/// `current` is a user dragging edges rather than moving the window.
+/// True if going from `start` to `current` is a user dragging edges rather than
+/// moving the window.
 ///
-/// - Moving a window by its title bar keeps its size.
-/// - Dragging an edge or corner moves at most one edge per axis; a move shifts
-///   both. This also rejects moves of windows whose remembered size is off (e.g.
-///   a fixed-size app that refused its tile size) when `start` is only a guess.
-///   The cost is Option-drag resizing, which moves both edges of an axis at once.
-pub fn is_resize(start: &Rect, current: &Rect) -> bool {
+/// - `start_measured`: `start` is the window's real frame, recorded when the
+///   button went down. Moving a window by its title bar keeps its exact size, so
+///   any size change is a resize. That includes Option-drags, which move both
+///   edges of an axis (in opposite directions, or the same one if Option is
+///   toggled mid-drag).
+/// - Otherwise `start` is only a guess (the remembered tile), and its size can be
+///   off (e.g. a fixed-size app that refused its tile size). Then a move would
+///   look like a size change, so also require that at most one edge per axis
+///   moved: a move shifts both. Option-drags are missed in this fallback.
+pub fn is_resize(start: &Rect, current: &Rect, start_measured: bool) -> bool {
+    if start_measured {
+        return current.width != start.width || current.height != start.height;
+    }
     let s = edges(start);
     let c = edges(current);
     let moved = |a: i32, b: i32| (a - b).abs() >= MOVE_THRESHOLD;
@@ -462,9 +469,11 @@ mod tests {
     fn move_is_not_resize() {
         let b = main_window();
         let moved = rect(b.x + 50, b.y + 20, b.width, b.height);
-        assert!(!is_resize(&b, &moved));
+        assert!(!is_resize(&b, &moved, true));
+        assert!(!is_resize(&b, &moved, false));
         let resized = rect(b.x, b.y, b.width + 40, b.height);
-        assert!(is_resize(&b, &resized));
+        assert!(is_resize(&b, &resized, true));
+        assert!(is_resize(&b, &resized, false));
     }
 
     #[test]
@@ -712,29 +721,67 @@ mod tests {
         let actual = rect(10, 10, 400, 600);
         // Title-bar drag: same size, new position.
         let moved = rect(70, 40, 400, 600);
-        assert!(!is_resize(&actual, &moved));
+        assert!(!is_resize(&actual, &moved, true));
         // Even comparing against the tile (no press snapshot), a move shifts both
         // edges of an axis, so it is still not a resize.
-        assert!(!is_resize(&tile, &moved));
+        assert!(!is_resize(&tile, &moved, false));
         // Purely vertical move: left edge stays, but both vertical edges move.
-        assert!(!is_resize(&tile, &rect(10, 40, 400, 600)));
+        assert!(!is_resize(&tile, &rect(10, 40, 400, 600), false));
         // Purely horizontal move.
-        assert!(!is_resize(&tile, &rect(70, 10, 400, 600)));
+        assert!(!is_resize(&tile, &rect(70, 10, 400, 600), false));
     }
 
     #[test]
     fn edge_and_corner_drags_are_resizes() {
         let start = main_window();
-        // Right edge.
-        assert!(is_resize(&start, &rect(10, 10, 520, 780)));
-        // Left edge.
-        assert!(is_resize(&start, &rect(40, 10, 455, 780)));
-        // Bottom-right corner.
-        assert!(is_resize(&start, &rect(10, 10, 520, 700)));
-        // Top-left corner.
-        assert!(is_resize(&start, &rect(40, 60, 455, 730)));
-        // Option-drag (both horizontal edges move): rejected.
-        assert!(!is_resize(&start, &rect(40, 10, 425, 780)));
+        for measured in [true, false] {
+            // Right edge.
+            assert!(is_resize(&start, &rect(10, 10, 520, 780), measured));
+            // Left edge.
+            assert!(is_resize(&start, &rect(40, 10, 455, 780), measured));
+            // Bottom-right corner.
+            assert!(is_resize(&start, &rect(10, 10, 520, 700), measured));
+            // Top-left corner.
+            assert!(is_resize(&start, &rect(40, 60, 455, 730), measured));
+        }
+    }
+
+    #[test]
+    fn option_drags_are_resizes_when_start_was_measured() {
+        let start = main_window();
+        // Option-drag: both horizontal edges move inward.
+        let symmetric = rect(40, 10, 425, 780);
+        assert!(is_resize(&start, &symmetric, true));
+        // Option toggled mid-drag: both edges shifted right, but the size changed.
+        let shifted = rect(40, 10, 475, 780);
+        assert!(is_resize(&start, &shifted, true));
+        // Option on a corner: all four edges move.
+        assert!(is_resize(&start, &rect(40, 40, 425, 720), true));
+        // Without a measured start these can't be told apart from a move.
+        assert!(!is_resize(&start, &symmetric, false));
+        assert!(!is_resize(&start, &shifted, false));
+    }
+
+    #[test]
+    fn option_drag_moves_gap_and_divider_together() {
+        // Main window (x 10..495); Option-drag its right edge in by 30, so the left
+        // edge comes in 30 too: the left outer gap grows and the divider moves left.
+        let b = main_window();
+        let c = rect(40, 10, 425, 780);
+        assert_eq!(
+            compute_adjustments(&b, &b, &c, &GapFrame::flat(DISPLAY), &gap()),
+            vec![
+                EdgeAdjustment::OuterGap {
+                    edge: Edge::Left,
+                    value: 40,
+                },
+                // Divider at screen x=465; the area now starts at x=40.
+                EdgeAdjustment::Layout {
+                    edge: Edge::Right,
+                    position: 425,
+                },
+            ]
+        );
     }
 
     #[test]
