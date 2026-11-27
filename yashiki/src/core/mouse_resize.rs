@@ -324,6 +324,11 @@ pub fn compute_adjustments(
 
     let near = |a: i32, b: i32| (a - b).abs() <= BOUNDARY_TOLERANCE;
     let moved = |a: i32, b: i32| (a - b).abs() >= MOVE_THRESHOLD;
+    // An edge is on the outer boundary if either the recorded tile or the window's
+    // real position at press puts it there. The recorded tile can be stale (e.g. a
+    // slow app still settling after a tag switch when Yashiki stopped listening),
+    // and a stale tile alone would turn an outer-gap drag into a divider drag.
+    let on_boundary = |tile: i32, start: i32, edge: i32| near(tile, edge) || near(start, edge);
     // Gap size measured from the display edge, never negative.
     let gap_value = |v: i32| v.max(0) as u32;
 
@@ -334,7 +339,7 @@ pub fn compute_adjustments(
             b.left,
             s.left,
             c.left,
-            near(b.left, area.left),
+            on_boundary(b.left, s.left, area.left),
             gap_value(c.left - d.left),
         ),
         (
@@ -342,7 +347,7 @@ pub fn compute_adjustments(
             b.right,
             s.right,
             c.right,
-            near(b.right, area.right),
+            on_boundary(b.right, s.right, area.right),
             gap_value(d.right - c.right),
         ),
         (
@@ -350,7 +355,7 @@ pub fn compute_adjustments(
             b.top,
             s.top,
             c.top,
-            near(b.top, area.top),
+            on_boundary(b.top, s.top, area.top),
             gap_value(c.top - d.top),
         ),
         (
@@ -358,7 +363,7 @@ pub fn compute_adjustments(
             b.bottom,
             s.bottom,
             c.bottom,
-            near(b.bottom, area.bottom),
+            on_boundary(b.bottom, s.bottom, area.bottom),
             gap_value(d.bottom - c.bottom),
         ),
     ];
@@ -590,6 +595,22 @@ mod tests {
                     position: 495,
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn stale_tile_still_detects_outer_edge() {
+        // The recorded tile is from an older, smaller left gap; the window really
+        // sits at the current gap (x=10) when the user grabs its left edge.
+        let stale = rect(-50, 10, 1040, 780);
+        let s = rect(10, 10, 980, 780);
+        let c = rect(40, 10, 950, 780);
+        assert_eq!(
+            compute_adjustments(&stale, &s, &c, &GapFrame::flat(DISPLAY), &gap()),
+            vec![EdgeAdjustment::OuterGap {
+                edge: Edge::Left,
+                value: 40,
+            }]
         );
     }
 
