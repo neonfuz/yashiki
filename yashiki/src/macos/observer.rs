@@ -201,6 +201,11 @@ impl ObserverManager {
         }
     }
 
+    /// Queue a synthetic event as if an observer had reported it.
+    pub fn inject(&self, event: Event) {
+        send_event(&self.event_tx, &self.source_ptr, event);
+    }
+
     pub fn has_observer(&self, pid: i32) -> bool {
         self.observers.contains_key(&pid)
     }
@@ -259,17 +264,22 @@ extern "C" fn observer_callback(
 
     if let Some(event) = event {
         tracing::debug!("Observer event: {:?}", event);
-        if let Err(e) = context.event_tx.send(event) {
-            tracing::error!("Failed to send event: {}", e);
-        }
+        send_event(&context.event_tx, &context.source_ptr, event);
+    }
+}
 
-        // Signal the CFRunLoopSource to wake up the main thread
-        let source = context.source_ptr.load(Ordering::Acquire);
-        if !source.is_null() {
-            unsafe {
-                CFRunLoopSourceSignal(source as CFRunLoopSourceRef);
-                CFRunLoopWakeUp(CFRunLoopGetMain());
-            }
+/// Queue an event for the main thread and wake its run loop source.
+fn send_event(event_tx: &std_mpsc::Sender<Event>, source_ptr: &AtomicPtr<c_void>, event: Event) {
+    if let Err(e) = event_tx.send(event) {
+        tracing::error!("Failed to send event: {}", e);
+    }
+
+    // Signal the CFRunLoopSource to wake up the main thread
+    let source = source_ptr.load(Ordering::Acquire);
+    if !source.is_null() {
+        unsafe {
+            CFRunLoopSourceSignal(source as CFRunLoopSourceRef);
+            CFRunLoopWakeUp(CFRunLoopGetMain());
         }
     }
 }

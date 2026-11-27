@@ -16,6 +16,11 @@ pub enum Event {
     WindowDestroyed {
         pid: i32,
     },
+    /// Synthetic: re-sync an app's windows a little after one was destroyed,
+    /// once its close animation has finished (see `app::destroy_recheck`).
+    RecheckWindows {
+        pid: i32,
+    },
     FocusedWindowChanged,
     WindowMoved {
         pid: i32,

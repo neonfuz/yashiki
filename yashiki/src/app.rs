@@ -25,6 +25,7 @@ use tokio::sync::mpsc;
 
 mod channels;
 mod command;
+mod destroy_recheck;
 mod dispatch;
 mod effects;
 mod focus;
@@ -260,6 +261,7 @@ struct RunLoopContext {
     hotkey_manager: RefCell<HotkeyManager>,
     mouse_tracker: RefCell<MouseTracker>,
     mouse_resize: RefCell<mouse_resize::MouseResizeController>,
+    destroy_recheck: RefCell<destroy_recheck::DestroyRecheck>,
     window_system: MacOSWindowSystem,
     window_manipulator: MacOSWindowManipulator,
     ns_app: Retained<NSApplication>,
@@ -507,6 +509,7 @@ impl App {
             hotkey_manager: RefCell::new(hotkey_manager),
             mouse_tracker: RefCell::new(mouse_tracker),
             mouse_resize: RefCell::new(Default::default()),
+            destroy_recheck: RefCell::new(Default::default()),
             window_system,
             window_manipulator,
             ns_app: ns_app.clone(),
@@ -1328,6 +1331,12 @@ impl App {
 
                 if changed {
                     needs_retile = true;
+                }
+
+                // The closing window may still be listed (close animation), so
+                // check this app again once the animation is over.
+                if let Event::WindowDestroyed { pid } = &event {
+                    destroy_recheck::on_window_destroyed(ctx, *pid);
                 }
 
                 // Apply rules to newly created windows and emit events

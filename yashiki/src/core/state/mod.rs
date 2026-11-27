@@ -720,9 +720,9 @@ impl State {
         event: &Event,
     ) -> (bool, Vec<WindowId>, Vec<WindowMove>) {
         match event {
-            Event::WindowCreated { pid } | Event::WindowDestroyed { pid } => {
-                self.sync_pid(ws, *pid)
-            }
+            Event::WindowCreated { pid }
+            | Event::WindowDestroyed { pid }
+            | Event::RecheckWindows { pid } => self.sync_pid(ws, *pid),
             Event::WindowMoved { pid, .. }
             | Event::WindowResized { pid, .. }
             | Event::WindowMiniaturized { pid }
