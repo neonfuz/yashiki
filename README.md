@@ -19,6 +19,32 @@ macOS tiling window manager written in Rust.
 - **No SIP disable required** - Uses the public Accessibility API, plus a few optional read-only private CGS calls to detect native fullscreen Spaces
 - **Shell script configuration** - Config is just a shell script (`~/.config/yashiki/init`)
 
+## Changes in This Fork
+
+Compared to upstream [typester/yashiki](https://github.com/typester/yashiki). These aren't in the
+upstream releases, so build from source to get them (`./scripts/build-app.sh --release`).
+
+- **[Mouse resize](#mouse-resize)** - Drag a tiled window's edges with the mouse: the edge between
+  the main and stack areas changes tatami's main ratio, and edges along the screen change that
+  display's outer gap. Other windows follow live while you drag. Corner drags and Option-drags
+  (resizing both sides at once) work too.
+- **[Mouse move](#mouse-move)** - Hold a modifier and drag a tiled window to slide the whole layout
+  around its display.
+- **[Per-display outer gaps](#outer-gap)** - `set-outer-gap --output <display>` gives one monitor
+  its own gaps (e.g. wider gaps on a large monitor) while the others keep the global gap.
+- **[Outer gaps from the physical screen edge](#outer-gap)** - `set-outer-gap-origin screen`
+  measures gaps from the screen edge rather than below the menu bar / notch area, so the same top
+  gap looks the same on a notched MacBook display and an external monitor.
+- **No slide-in animation on tag switch** - Apps that have `AXEnhancedUserInterface` turned on
+  (often left on by assistive tools or other window managers) used to visibly glide into place
+  when you switched to their tag; they now jump there like every other window (see
+  [workarounds](docs/workarounds.md#windows-animating-into-place)).
+- **Closed windows free their space right away** - Closing a window (e.g. typing `exit` in a
+  terminal) now retiles the remaining windows as soon as the close animation finishes, instead of
+  leaving a gap until the next tag switch.
+- **tatami `drag-edge` command** - Moves the main/stack divider to a given position; used by mouse
+  resize, also available to scripts (see [tatami](#tatami-master-stack)).
+
 ## Status
 
 Early development stage. API and configuration format may change.
@@ -297,6 +323,9 @@ Drag the edge of a tiled window to change the layout instead of having it snap b
   opposite edge stays where it is, so dragging the main window's outer edge doesn't move the
   main/stack divider. `yashiki set-outer-gap` without `--output` resets every display.
 - **Corner drags** apply both edges.
+- **Option-drags** (macOS resizes both opposite edges at once) apply every edge that moved, e.g.
+  Option-dragging the main window's divider moves the divider and changes the outer gap on the
+  other side together.
 
 Other windows retile live while you drag, at most once per interval; the dragged window snaps into
 place on release. Changes last until yashiki restarts; your init script still sets the startup values.
